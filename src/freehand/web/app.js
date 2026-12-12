@@ -1672,6 +1672,7 @@ function showEvent(ev) {
       }
       view.sent.push(ev.text);
       const mine = add(userNode(ev));
+      syncSurfaces();                                 // what came before it can no longer be answered
       mine.dataset.at = view.clock;
       if (!view.replaying) {                          // just sent: it settles into place; history is simply there
         mine.classList.add("fresh");
@@ -4321,25 +4322,7 @@ async function send(mode = "steer") {
     log.querySelector(".welcome")?.remove();
     view.sentPics = images.length ? images.map((i) => i.url) : null;
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
-    const sentSession = view.session, sentState = view.state;
-    const { result } = await api(at("message"), body);
-    if (view.session !== sentSession) return;
-    if (result === "queued") {
-      view.sentPics = null;
-      // New services publish the authoritative queue over SSE, including to other tabs. Never add a
-      // receipt from a late HTTP acknowledgement: the model may already have consumed that message.
-      if (!Array.isArray(view.state?.queued_messages)) {
-        const entry = { text: body.text || "(see the image)", mode, images };
-        view.waiting.push(waitingNode(entry));
-        syncOutbox();
-      }
-    } else {
-      view.turnStart = Date.now();
-      // The event stream can finish a fast turn before its HTTP acknowledgement reaches this window.
-      if (view.state === sentState) setState({ ...view.state, busy: true, stopping: false });
-      loadOverview().catch(() => {});                 // on the sidebar's list from its first message
-      view.relist = true;                             // and again once it is on disk: see model_call
-    }
+    await deliver(body, images);
   } catch (err) {
     view.sentPics = null;
     giveBack();
@@ -4347,6 +4330,44 @@ async function send(mode = "steer") {
     if (/freehand login/.test(err.message)) connect("chatgpt");
   } finally {
     view.sending = false;
+  }
+}
+
+// What send() does once the message is a body: post it, then follow the answer (queued, or a turn begun).
+async function deliver(body, images) {
+  const sentSession = view.session, sentState = view.state;
+  const { result } = await api(at("message"), body);
+  if (view.session !== sentSession) return;
+  if (result === "queued") {
+    view.sentPics = null;
+    // New services publish the authoritative queue over SSE, including to other tabs. Never add a
+    // receipt from a late HTTP acknowledgement: the model may already have consumed that message.
+    if (!Array.isArray(view.state?.queued_messages)) {
+      const entry = { text: body.text || "(see the image)", mode: body.mode, images };
+      view.waiting.push(waitingNode(entry));
+      syncOutbox();
+    }
+  } else {
+    view.turnStart = Date.now();
+    // The event stream can finish a fast turn before its HTTP acknowledgement reaches this window.
+    if (view.state === sentState) setState({ ...view.state, busy: true, stopping: false });
+    loadOverview().catch(() => {});                   // on the sidebar's list from its first message
+    view.relist = true;                               // and again once it is on disk: see model_call
+  }
+}
+
+// A button of an A2UI surface answers in the conversation as the person's next message. The composer's draft and
+// attachments are not touched; a failure is shown and thrown so the surface gives its buttons back.
+async function sendA2uiAction(event) {
+  const { userMessage, ...action } = event;
+  const text = (userMessage ? `${userMessage}\n\n` : "")
+    + "```json\n" + JSON.stringify({ a2ui_action: action }) + "\n```";
+  try {
+    if (!view.session) throw new Error("Open a session before answering this.");
+    await deliver({ mode: "steer", text, images: [] }, []);
+  } catch (err) {
+    notice(err.message);
+    throw err;
   }
 }
 

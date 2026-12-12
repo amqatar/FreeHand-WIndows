@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from browser_ui import click
 import test_web_timeline as timeline
 
 page = timeline.page
@@ -311,6 +312,114 @@ def test_second_block_same_surface_updates_in_place(page):
     assert page.eval("document.querySelectorAll('.say .a2ui-surface').length") == 1
     assert page.eval("document.querySelector('.say input').value") == "Changed"
     assert page.eval("document.querySelector('.say > .a2ui-host:last-of-type').hidden") is True
+
+
+# ---- actions ---------------------------------------------------------------------------------------------------------
+
+ASK = [
+    {"id": "root", "component": "Column", "children": ["name", "go"]},
+    {"id": "name", "component": "TextField", "label": "Name", "value": {"@path": "/name"}},
+    {"id": "go", "component": "Button", "variant": "primary", "child": "gt",
+     "action": {"event": {"name": "submit", "userMessage": "Send my name",
+                          "context": {"who": {"@path": "/name"}, "fixed": 7}}}},
+    {"id": "gt", "component": "Text", "text": "Send"},
+]
+
+
+def fake_service(page, session="test-session"):
+    page.eval(f"""(() => {{
+      window.posts = [];
+      view.session = {json.dumps(session)};
+      window.api = async (path, body) => {{ window.posts.push([path, body]); return {{result: 'started'}}; }};
+      window.setState = () => {{}};                  // the server's state is not what is under test
+      window.loadOverview = async () => ({{}});
+    }})()""")
+
+
+def test_button_sends_user_message_with_resolved_context(page):
+    fake_service(page)
+    reply(page, block(surface(ASK, {"name": "Ann"})))
+    page.eval("""(() => { const i = document.querySelector('.say input'); i.value = 'Bo';
+      i.dispatchEvent(new Event('input', {bubbles: true})); })()""")
+    click(page, ".say .a2ui-button")
+    page.wait_for("window.posts.length === 1")
+    path, body = page.eval("window.posts[0]")
+    assert path == "/api/sessions/test-session/message" and body["mode"] == "steer" and body["images"] == []
+    head, fenced = body["text"].split("\n\n", 1)
+    assert head == "Send my name" and fenced.startswith("```json\n") and fenced.endswith("\n```")
+    assert json.loads(fenced[len("```json\n"):-len("\n```")]) == {"a2ui_action": {
+        "name": "submit", "surfaceId": "s1", "sourceComponentId": "go", "context": {"who": "Bo", "fixed": 7}}}
+
+
+def test_composer_draft_untouched_by_action(page):
+    fake_service(page)
+    reply(page, block(surface(ASK, {"name": "Ann"})))
+    page.eval("input.value = 'my draft'")
+    click(page, ".say .a2ui-button")
+    page.wait_for("window.posts.length === 1")
+    assert page.eval("input.value") == "my draft"
+
+
+def test_surface_read_only_after_click_no_double_send(page):
+    fake_service(page)
+    reply(page, block(surface(ASK, {"name": "Ann"})))
+    page.eval("const a = document.querySelector('.say .a2ui-button'); a.click(); a.click()")
+    page.wait_for("window.posts.length >= 1")
+    assert page.eval("window.posts.length") == 1
+    assert page.eval("document.querySelector('.say .a2ui-button').disabled && "
+                     "document.querySelector('.say input').disabled")
+    assert page.eval("document.querySelector('.say .a2ui').classList.contains('a2ui-readonly')")
+
+
+def test_failed_send_gives_the_buttons_back_with_a_notice(page):
+    fake_service(page)
+    page.eval("window.api = async () => { throw new Error('offline right now'); }")
+    reply(page, block(surface(ASK, {"name": "Ann"})))
+    page.eval("document.querySelector('.say .a2ui-button').click()")
+    page.wait_for("document.querySelector('#notice').textContent.includes('offline right now')")
+    assert page.eval("!document.querySelector('.say .a2ui-button').disabled")
+
+
+def test_action_without_a_session_shows_a_notice_and_sends_nothing(page):
+    fake_service(page, session=None)
+    reply(page, block(surface(ASK, {"name": "Ann"})))
+    page.eval("document.querySelector('.say .a2ui-button').click()")
+    page.wait_for("!document.querySelector('#notice').hidden")
+    assert page.eval("window.posts.length") == 0
+    assert page.eval("!document.querySelector('.say .a2ui-button').disabled")
+
+
+def test_replayed_history_is_read_only_except_the_newest_unanswered(page):
+    events = []
+    for n in range(2):
+        events += [{"type": "user", "n": n, "at": 1732500000 + n * 60, "text": f"question {n}"},
+                   {"type": "assistant", "at": 1732500001 + n * 60,
+                    "text": block(surface(ASK, {"name": "Ann"}, surface_id=f"s{n}"))},
+                   {"type": "turn_end", "at": 1732500002 + n * 60, "status": "done"}]
+    fake_service(page)
+    page.eval(f"drawHistory({json.dumps(events)})")
+    page.wait_for("document.querySelectorAll('#log .a2ui-surface').length === 2")
+    states = page.eval("[...document.querySelectorAll('#log .a2ui-button')].map(b => b.disabled)")
+    assert states == [True, False]
+    page.eval("document.querySelectorAll('#log .a2ui-button')[0].click()")
+    assert page.eval("window.posts.length") == 0
+    # the person's own next message closes the newest one as well
+    page.eval("show({type: 'user', n: 2, text: 'next'})")
+    assert page.eval("[...document.querySelectorAll('#log .a2ui-button')].every(b => b.disabled)")
+
+
+# ---- the skill file --------------------------------------------------------------------------------------------------
+
+def test_skill_examples_are_valid_and_draw(page):
+    import re
+    from freehand import session
+    skill = (session.bundled_skills() / "a2ui" / "SKILL.md").read_text(encoding="utf-8")
+    sources = re.findall(r"```a2ui\n(.*?)\n```", skill, re.S)
+    assert len(sources) == 2
+    for source in sources:
+        reply(page, f"```a2ui\n{source}\n```")
+        assert page.eval("document.querySelectorAll('.say .a2ui-surface').length") == 1
+        assert page.eval("document.querySelector('.say .a2ui-unknown') === null")
 
 
 if __name__ == "__main__":
