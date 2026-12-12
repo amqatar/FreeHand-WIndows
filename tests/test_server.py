@@ -1358,3 +1358,65 @@ def test_identical_followups_deliver_with_their_own_ids_and_empty_the_queue(proj
     assert [e["queue_id"] for e in seen if e["type"] == "user"] == ids
     assert c.state()["queued_messages"] == []
     assert not c.queued and not c.deferred
+
+
+def test_environments_list_never_returns_values(tmp_path, client):
+    status, made = client.request("/api/environments", {"name": "Work", "folders": [str(tmp_path)],
+                                                        "variables_text": "SECRET=hunter2\nPLAIN=1\n"})
+    assert status == 200
+    status, listed = client.request("/api/environments")
+    assert status == 200 and "hunter2" not in json.dumps(listed)
+    assert listed["environments"] == [{"id": made["id"], "name": "Work", "folders": [str(tmp_path)],
+                                       "variables": ["SECRET", "PLAIN"]}]
+
+
+def test_environment_round_trip_through_the_api(tmp_path, client):
+    _, made = client.request("/api/environments", {"name": "Work", "folders": [str(tmp_path)],
+                                                   "variables_text": "A=1\n"})
+    status, one = client.request(f"/api/environments/{made['id']}")
+    assert status == 200 and one["variables_text"] == "A=1\n" and one["name"] == "Work"
+    status, _ = client.request("/api/environments", {"id": made["id"], "name": "Work", "folders": [],
+                                                     "variables_text": "A=2\n"})
+    assert status == 200
+    assert client.request(f"/api/environments/{made['id']}")[1]["variables_text"] == "A=2\n"
+    assert client.request("/api/environments/delete", {"id": made["id"]}) == (200, {"ok": True})
+    assert client.request("/api/environments")[1]["environments"] == []
+    assert client.request(f"/api/environments/{made['id']}")[0] == 400
+
+
+def test_environment_with_a_bad_line_is_a_400_naming_the_line(client):
+    status, err = client.request("/api/environments", {"name": "Work", "folders": [], "variables_text": "A=1\n9X=2"})
+    assert status == 400 and "line 2" in err["error"]
+    assert client.request("/api/environments")[1]["environments"] == []
+
+
+def test_session_from_an_environment_starts_in_its_folder_with_its_variables(tmp_path, client):
+    folder = tmp_path / "work"
+    folder.mkdir()
+    session.set_trust(folder, True)
+    _, made = client.request("/api/environments", {"name": "Work", "folders": [str(folder)],
+                                                   "variables_text": "MYVAR=hello world\n"})
+    status, new = client.request("/api/sessions", {"environment": made["id"]})
+    assert status == 200
+    d = session.sessions_dir() / new["id"]
+    assert json.loads((d / "session.json").read_text())["cwd"] == str(folder.resolve())
+    assert json.loads((d / "config.json").read_text())["shell_environment_policy"] == {
+        "set": {"MYVAR": "hello world"}}
+
+
+def test_session_from_an_environment_with_a_missing_folder_is_a_400(tmp_path, client):
+    _, made = client.request("/api/environments", {"name": "Work", "folders": [str(tmp_path / "gone")],
+                                                   "variables_text": "A=1"})
+    status, err = client.request("/api/sessions", {"environment": made["id"]})
+    assert status == 400 and "does not exist" in err["error"]
+    assert client.request("/api/sessions", {"environment": "nope"})[0] == 400
+
+
+def test_a_global_policy_is_kept_when_an_environment_is_used(tmp_path, client):
+    session.save_setting("shell_environment_policy", {"inherit": "core", "set": {"G": "1"}})
+    session.set_trust(tmp_path, True)
+    _, made = client.request("/api/environments", {"name": "Work", "folders": [str(tmp_path)],
+                                                   "variables_text": "E=2"})
+    _, new = client.request("/api/sessions", {"environment": made["id"]})
+    cfg = json.loads((session.sessions_dir() / new["id"] / "config.json").read_text())
+    assert cfg["shell_environment_policy"] == {"inherit": "core", "set": {"G": "1", "E": "2"}}
