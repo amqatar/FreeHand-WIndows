@@ -134,6 +134,11 @@ npm run app        # builds desktop/dist/mac-arm64/Freehand.app; `npm start` run
 Sign in from the app, or with `freehand login`. More in [desktop/README.md](desktop/README.md),
 [docs/web-ui.md](docs/web-ui.md) and [docs/workbench.md](docs/workbench.md).
 
+In the browser and desktop interface a reply can show a small interface (a card, list, form or buttons) instead of
+plain text, written by the model as [A2UI](https://a2ui.org). A button click comes back as your next message. It is
+off until the model knows the format: `freehand skills --install a2ui` adds a skill file for it. See
+[docs/a2ui.md](docs/a2ui.md).
+
 ## The idea
 
 https://github.com/user-attachments/assets/ed6a45ba-9923-444d-b872-0a55e5368f16
