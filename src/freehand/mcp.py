@@ -38,6 +38,7 @@ from typing import Any
 
 from freehand import __version__
 from freehand.runtime import auth
+from freehand.runtime.winplat import detach_kwargs
 
 PROTOCOL = "2025-06-18"
 TIMEOUT_S = 120.0
@@ -446,7 +447,7 @@ class PersistentClient:
         prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
         subprocess.Popen([*prefix, "mcp", "_daemon", self.name],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+                         **detach_kwargs())
         deadline = time.time() + min(15.0, self.timeout)
         while time.time() < deadline:
             if self.sock.exists():

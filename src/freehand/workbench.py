@@ -274,7 +274,7 @@ def validate_advanced(values: dict) -> None:
 
 def locked(path: Path) -> bool:
     try:
-        import fcntl
+        from freehand.runtime.winplat import flock_module as fcntl
         with (path / ".state" / "session.lock").open("r") as stream:
             try:
                 fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)

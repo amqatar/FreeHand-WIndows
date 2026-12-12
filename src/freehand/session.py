@@ -16,10 +16,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None  # type: ignore[assignment]
+from freehand.runtime.winplat import IS_WINDOWS
+from freehand.runtime.winplat import flock_module as fcntl
 
 from freehand import modelmetadata
 from freehand.runtime import auth, providers
@@ -747,7 +745,6 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
 def trash(d: Path) -> Path:
     """Take a session out of every list by moving it to trash/ under Freehand's home (as the web's delete does):
     not deleted, so a mistake can be undone by moving it back. Refused while a turn runs in it elsewhere."""
-    import fcntl
     # Taken even when no turn has made the lock file yet (a branch that never ran), and held until the folder has
     # moved: a turn starting meanwhile in another Freehand is refused instead of writing into it.
     (d / ".state").mkdir(exist_ok=True)
@@ -757,7 +754,9 @@ def trash(d: Path) -> Path:
         except BlockingIOError:
             raise RuntimeError("the model is working in that session in another Freehand; stop it there "
                                "first") from None
-        return _move_to_trash(d)
+        if not IS_WINDOWS:
+            return _move_to_trash(d)
+    return _move_to_trash(d)      # Windows cannot move a folder that holds an open file: the lock goes first
 
 
 def _move_to_trash(d: Path) -> Path:

@@ -106,3 +106,8 @@ class Terminal:
             self.process.wait(timeout=2)
         except ProcessLookupError:
             pass
+
+
+if os.name == "nt":                      # Windows: Git Bash in a ConPTY, see terminals_win.py
+    from freehand.terminals_win import WindowsTerminal
+    sys.modules[__name__].Terminal = WindowsTerminal
