@@ -24,12 +24,19 @@ function a2uiChildIds(component) {
 // How deep the tree under "root" goes; a cycle stops the walk where it closes (the renderer shows it as a gap).
 function a2uiDepth(components) {
   const byId = new Map(components.filter((c) => a2uiIsObject(c) && typeof c.id === "string").map((c) => [c.id, c]));
+  // Each component is measured once: a tree that shares children (two parents, one child, many levels) would
+  // otherwise be walked once per path, which grows without bound. The step cap is a second guard.
+  const memo = new Map();
+  let steps = 0;
   const walk = (id, path) => {
+    if (memo.has(id)) return memo.get(id);
     const component = byId.get(id);
     if (!component || path.has(id)) return 0;
+    if (++steps > 4 * A2UI_MAX_COMPONENTS) return A2UI_MAX_DEPTH + 1;
     path.add(id);
     const deepest = Math.max(0, ...a2uiChildIds(component).map((child) => walk(child, path)));
     path.delete(id);
+    memo.set(id, 1 + deepest);
     return 1 + deepest;
   };
   return walk("root", new Set());
@@ -61,6 +68,14 @@ function a2uiParse(text) {
     }
   }
   return { messages };
+}
+
+// The key to use on `node`, or null when refused. An array takes an index or "-" (append, as JSON Patch has it),
+// and a small one: "length" or a huge index would make a sparse array that a list then walks for ever.
+function a2uiKey(node, key) {
+  if (!Array.isArray(node)) return key;
+  if (key === "-") return String(node.length);
+  return /^(0|[1-9]\d{0,3})$/.test(key) ? key : null;
 }
 
 function a2uiSegments(path) {
@@ -99,12 +114,15 @@ function a2uiStore() {
     if (!parts.length) { target.data = a2uiIsObject(value) ? value : {}; return true; }
     let node = target.data;
     for (let i = 0; i < parts.length - 1; i++) {
-      if (node[parts[i]] === null || typeof node[parts[i]] !== "object" || !a2uiOwn(node, parts[i])) {
-        node[parts[i]] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+      const key = a2uiKey(node, parts[i]);
+      if (key === null) return false;
+      if (node[key] === null || typeof node[key] !== "object" || !a2uiOwn(node, key)) {
+        node[key] = /^(\d+|-)$/.test(parts[i + 1]) ? [] : {};
       }
-      node = node[parts[i]];
+      node = node[key];
     }
-    const last = parts[parts.length - 1];
+    const last = a2uiKey(node, parts[parts.length - 1]);
+    if (last === null) return false;
     if (value !== null) node[last] = value;
     else if (Array.isArray(node)) node.splice(Number(last), 1);
     else delete node[last];
@@ -151,6 +169,8 @@ const A2UI_FALLBACK_ICON = "M12 8a4 4 0 100 8 4 4 0 000-8z";
 function a2uiImageUrl(url) {
   if (typeof url !== "string") return "";
   if (/^data:image\/(png|jpe?g|gif|webp|svg\+xml|avif);/i.test(url)) return url;
+  // a backslash or a control character can turn "/\host" into "//host" once the browser has read it
+  if (/[\\\u0000-\u001f\u007f]/.test(url)) return "";
   return /^\/(?!\/)/.test(url) || /^\.\.?\//.test(url) ? url : "";
 }
 
@@ -178,7 +198,8 @@ function a2uiMount(host, messages, options = {}) {
     }
     return undefined;
   };
-  const str = (got) => (got === undefined || got === null ? "" : String(got));
+  // Only a string, number or boolean is text; an object would be turned into one by whatever it carries.
+  const str = (got) => (["string", "number", "boolean"].includes(typeof got) ? String(got) : "");
   const text = (sid, v, scope) => str(value(sid, v, scope));
   const resolveDeep = (sid, v, scope) => {
     if (Array.isArray(v)) return v.map((item) => resolveDeep(sid, item, scope));
@@ -196,7 +217,11 @@ function a2uiMount(host, messages, options = {}) {
     view.node.replaceChildren(draw(sid, view, "root", "", new Set(), budget));
     refresh(sid);
   }
-  function refresh(sid) { views.get(sid)?.refreshers.forEach((run) => run()); }
+  function refresh(sid) {
+    views.get(sid)?.refreshers.forEach((run) => {
+      try { run(); } catch { /* one odd value must not stop the other bindings */ }
+    });
+  }
 
   function control(view, node) { view.controls.push(node); node.disabled = readOnly; return node; }
   function bound(sid, view, v, scope, read, apply) {    // a node that follows a value in the data model
@@ -213,10 +238,11 @@ function a2uiMount(host, messages, options = {}) {
     } else if (a2uiIsObject(list) && typeof list.path === "string" && typeof list.componentId === "string") {
       const base = a2uiSegments(list.path.startsWith("/") || !scope ? list.path : `${scope}/${list.path}`);
       const items = base && store.read(sid, list.path, scope);
-      const keys = Array.isArray(items) ? items.map((_, i) => String(i))
-        : a2uiIsObject(items) ? Object.keys(items) : [];
+      const keys = Array.isArray(items)
+        ? Array.from({ length: Math.min(items.length, A2UI_MAX_COMPONENTS) }, (_, i) => String(i))
+        : a2uiIsObject(items) ? Object.keys(items).slice(0, A2UI_MAX_COMPONENTS) : [];
       const pointer = (key) => `/${[...base, key].map((s) => s.replace(/~/g, "~0").replace(/\//g, "~1")).join("/")}`;
-      for (const key of keys.slice(0, A2UI_MAX_COMPONENTS)) {
+      for (const key of keys) {
         nodes.push(draw(sid, view, list.componentId, pointer(key), seen, budget));
       }
     }
@@ -283,14 +309,17 @@ function a2uiMount(host, messages, options = {}) {
   }
 
   function button(sid, view, component, scope, sub) {
-    const node = control(view, make("button", `a2ui-button ${["primary", "borderless"].includes(component.variant)
-      ? component.variant : "default"}`));
+    const action = component.action, call = a2uiIsObject(action) ? action.functionCall : null;
+    const look = `a2ui-button ${["primary", "borderless"].includes(component.variant) ? component.variant : "default"}`;
+    // A link only opens a page, so it stays usable after the surface has been answered.
+    const node = a2uiIsObject(call) ? make("button", look) : control(view, make("button", look));
     node.type = "button";
     node.append(sub(component.child));
-    const action = component.action;
+    const said = a2uiIsObject(action?.event) && action.event.userMessage !== undefined
+      ? text(sid, action.event.userMessage, scope) : "";
+    if (said) node.title = said;                       // what a click will say, before it is clicked
     node.addEventListener("click", () => {
-      if (readOnly || !a2uiIsObject(action)) return;
-      const call = action.functionCall;
+      if (!a2uiIsObject(action) || (readOnly && !a2uiIsObject(call))) return;
       if (a2uiIsObject(call) && call["@call"] === "openUrl" && a2uiIsObject(call.args)) {
         const url = text(sid, call.args.url, scope);
         if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer");
@@ -300,8 +329,8 @@ function a2uiMount(host, messages, options = {}) {
       if (!a2uiIsObject(event) || typeof event.name !== "string") return;
       const message = { name: event.name, surfaceId: sid, sourceComponentId: component.id,
         context: resolveDeep(sid, a2uiIsObject(event.context) ? event.context : {}, scope) };
-      const said = event.userMessage === undefined ? "" : text(sid, event.userMessage, scope);
-      if (said) message.userMessage = said;
+      const live = event.userMessage === undefined ? "" : text(sid, event.userMessage, scope);
+      if (live) message.userMessage = live;
       setReadOnly(true);
       Promise.resolve(options.onAction?.(message)).catch(() => setReadOnly(false));
     });
@@ -449,7 +478,10 @@ function a2uiMount(host, messages, options = {}) {
     return svg;
   }
 
+  // Once the conversation has moved on a surface stays locked, whatever a late failure of an earlier send says.
+  let locked = false;
   function setReadOnly(flag) {
+    if (!flag && locked) return;
     readOnly = Boolean(flag);
     host.classList.toggle("a2ui-readonly", readOnly);
     for (const view of views.values()) view.controls.forEach((node) => { node.disabled = readOnly; });
@@ -468,5 +500,6 @@ function a2uiMount(host, messages, options = {}) {
     setReadOnly(readOnly);
   }
   update(messages);
-  return { update, setReadOnly, store, has: (id) => views.has(id) };
+  const lock = () => { locked = true; setReadOnly(true); };
+  return { update, setReadOnly, lock, store, has: (id) => views.has(id) };
 }

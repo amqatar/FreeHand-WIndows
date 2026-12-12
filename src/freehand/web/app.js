@@ -2023,7 +2023,7 @@ function renderMarkdown(node, text) {
   }
   clearTimeout(node._renderTimer);
   const template = document.createElement("template");
-  template.innerHTML = markdown(text);
+  template.innerHTML = markdown(text, true);
   // Moving a live image into a template's inert document restarts its load, even if its src is unchanged.
   const content = document.adoptNode(template.content);
   const focus = node.contains(document.activeElement) ? document.activeElement : null;
@@ -2075,11 +2075,15 @@ function mountSurfaces(node, content) {
     }
     const messages = a2uiParse(source)?.messages;
     if (!messages) return;
-    const ids = messages.map((m) => m[A2UI_MESSAGES.find((key) => key in m)].surfaceId);
-    const owner = controllers.find((c) => ids.some((id) => c.has(id)));
-    if (owner) { owner.update(messages); host.hidden = true; return; }
-    host._a2ui = a2uiMount(host, messages, { onAction: (event) => sendA2uiAction(event) });
-    controllers.push(host._a2ui);
+    try {
+      const ids = messages.map((m) => m[A2UI_MESSAGES.find((key) => key in m)].surfaceId);
+      const owner = controllers.find((c) => ids.some((id) => c.has(id)));
+      if (owner) { owner.update(messages); host.hidden = true; return; }
+      host._a2ui = a2uiMount(host, messages, { onAction: (event) => sendA2uiAction(event) });
+      controllers.push(host._a2ui);
+    } catch {
+      host.replaceChildren(el("pre", "a2ui-failed", source));   // a reply must still draw whatever a block holds
+    }
   });
 }
 
@@ -2090,7 +2094,7 @@ function syncSurfaces() {
   for (const host of log.querySelectorAll(".a2ui-host")) {
     if (!host._a2ui) continue;
     const later = last && Boolean(last.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_PRECEDING);
-    if (later) host._a2ui.setReadOnly(true);
+    if (later) host._a2ui.lock();
   }
 }
 
@@ -4360,7 +4364,9 @@ async function deliver(body, images) {
 // attachments are not touched; a failure is shown and thrown so the surface gives its buttons back.
 async function sendA2uiAction(event) {
   const { userMessage, ...action } = event;
-  const text = (userMessage ? `${userMessage}\n\n` : "")
+  // A message that starts with / or ! would be run as a command of the person's; here it is only words.
+  const said = userMessage && !/^\s*[/!]/.test(userMessage) ? userMessage : "";
+  const text = (said ? `${said}\n\n` : "")
     + "```json\n" + JSON.stringify({ a2ui_action: action }) + "\n```";
   try {
     if (!view.session) throw new Error("Open a session before answering this.");

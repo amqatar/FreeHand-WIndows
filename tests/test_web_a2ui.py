@@ -422,5 +422,90 @@ def test_skill_examples_are_valid_and_draw(page):
         assert page.eval("document.querySelector('.say .a2ui-unknown') === null")
 
 
+# ---- found in review -------------------------------------------------------------------------------------------------
+
+def test_crafted_diamond_tree_does_not_hang_the_parser(page):
+    # 3 components per level, two paths into the next level: 2**60 walks without memory of what was measured
+    parts = []
+    for i in range(60):
+        nxt = f"n{i + 1}"
+        parts += [{"id": "root" if i == 0 else f"n{i}", "component": "Column", "children": [f"a{i}", f"b{i}"]},
+                  {"id": f"a{i}", "component": "Card", "child": nxt},
+                  {"id": f"b{i}", "component": "Card", "child": nxt}]
+    wide = [{"id": f"w{i}", "component": "Column", "children": [f"w{i + 1}"] * 20} for i in range(10)]
+    wide[0]["id"] = "root"
+    for components in (parts[:200], wide):
+        started = page.eval("performance.now()")
+        parse(page, json.dumps(surface(components)))
+        assert page.eval("performance.now()") - started < 1500
+
+
+def test_bad_pointer_writes_and_odd_values_do_not_break_the_reply(page):
+    hostile = [
+        msg(updateDataModel={"surfaceId": "s1", "path": "/items/length", "value": "x"}),
+        msg(updateDataModel={"surfaceId": "s1", "path": "/items/length", "value": 4294967295}),
+        msg(updateDataModel={"surfaceId": "s1", "path": "/items/99999999", "value": 1}),
+    ]
+    comps = [{"id": "root", "component": "Column", "children": ["t", "list"]}, text("t", {"@path": "/x"}),
+             {"id": "list", "component": "List", "children": {"path": "/items", "componentId": "t"}}]
+    reply(page, block(surface(comps, {"items": [1], "x": {"toString": 0}}), *hostile) + "\n\nafter")
+    assert page.eval("document.querySelectorAll('.say .a2ui-surface').length") == 1
+    assert page.eval("node.textContent.includes('after')")
+    assert page.eval("document.querySelectorAll('.say .a2ui-text').length") <= 3
+    # JSON-Patch style append still works, and an index past the cap is refused
+    page.eval("""(() => { const s = a2uiStore();
+      s.apply({version: '1.0', createSurface: {surfaceId: 'a', dataModel: {items: []}}});
+      s.write('a', '/items/-', 'x'); s.write('a', '/items/99999999', 'y');
+      window.items = s.read('a', '/items'); })()""")
+    assert page.eval("window.items") == ["x"]
+
+
+def test_slash_or_bang_in_a_button_message_is_not_sent_as_a_command(page):
+    fake_service(page)
+    for said in ("/review everything", "!rm -rf x"):
+        ask = [dict(c) for c in ASK]
+        ask[2] = {**ask[2], "action": {"event": {"name": "go", "userMessage": said, "context": {}}}}
+        page.eval("window.posts = []")
+        reply(page, block(surface(ask, {"name": "Ann"})))
+        page.eval("document.querySelector('.say .a2ui-button').click()")
+        page.wait_for("window.posts.length === 1")
+        assert page.eval("window.posts[0][1].text").startswith("```json")
+
+
+def test_button_shows_what_it_will_say_before_the_click(page):
+    reply(page, block(surface(ASK, {"name": "Ann"})))
+    assert page.eval("document.querySelector('.say .a2ui-button').title") == "Send my name"
+
+
+def test_link_buttons_stay_usable_and_a_locked_surface_stays_locked(page):
+    fake_service(page)
+    link = [{"id": "root", "component": "Row", "children": ["a", "b"]}, text("t", "Open"),
+            {"id": "a", "component": "Button", "child": "t",
+             "action": {"functionCall": {"@call": "openUrl", "args": {"url": "https://example.org/"}}}},
+            {"id": "b", "component": "Button", "child": "t", "action": {"event": {"name": "x", "context": {}}}}]
+    reply(page, block(surface(link)))
+    page.eval("window.opened = []; window.open = (...a) => { window.opened.push(a); return null; }")
+    page.eval("show({type: 'user', n: 9, text: 'next'})")
+    assert page.eval("[...document.querySelectorAll('.say .a2ui-button')].map(b => b.disabled)") == [False, True]
+    page.eval("document.querySelector('.say .a2ui-button').click()")
+    assert page.eval("window.opened.length") == 1
+    # a send that fails after the person moved on must not give the buttons back
+    page.eval("document.querySelector('.a2ui-host')._a2ui.setReadOnly(false)")
+    assert page.eval("document.querySelectorAll('.say .a2ui-button')[1].disabled")
+
+
+def test_backslash_and_control_characters_do_not_make_a_remote_image(page):
+    page.eval("""window.urls = ['/\\\\evil.example/x.png', '/\\t/evil.example/x.png', '//evil.example/x.png',
+      '/ok.png', './ok.png'].map(u => a2uiImageUrl(u))""")
+    assert page.eval("window.urls") == ["", "", "", "/ok.png", "./ok.png"]
+
+
+def test_markdown_file_preview_shows_the_block_as_code(page):
+    source = block(surface(FORM))
+    page.eval(f"window.html = markdown({json.dumps(source)})")
+    assert page.eval("window.html.includes('a2ui-host')") is False
+    assert page.eval("window.html.includes('class=\"code')") is True
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

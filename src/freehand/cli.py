@@ -837,7 +837,7 @@ def cmd_skills(args: argparse.Namespace) -> int:
     if args.install:
         try:
             print(f"Installed {session.install_skill(args.install, args.force)}")
-        except (ValueError, FileExistsError) as e:
+        except (ValueError, OSError) as e:             # FileExistsError is an OSError
             print(e, file=sys.stderr)
             return 1
         return 0
