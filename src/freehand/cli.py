@@ -834,6 +834,13 @@ def cmd_trace(args: argparse.Namespace) -> int:
 def cmd_skills(args: argparse.Namespace) -> int:
     """The skills a session started here would be told about, and where they are looked for."""
     from freehand import session
+    if args.install:
+        try:
+            print(f"Installed {session.install_skill(args.install, args.force)}")
+        except (ValueError, OSError) as e:             # FileExistsError is an OSError
+            print(e, file=sys.stderr)
+            return 1
+        return 0
     cwd = Path.cwd()
     trusted = session.trust(cwd) is True
     found = session.skills(cwd, project=trusted)
@@ -1296,7 +1303,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--verify", action="store_true", help="rebuild every request and check it against its hash")
     p.add_argument("-o", "--output", help="--request: write to this file instead of stdout")
     p.set_defaults(func=cmd_trace)
-    sub.add_parser("skills", help="list the skills a session here is told about").set_defaults(func=cmd_skills)
+    p = sub.add_parser("skills", help="list the skills a session here is told about")
+    p.add_argument("--install", metavar="NAME", help="copy a skill that ships with Freehand (such as a2ui) to yours")
+    p.add_argument("--force", action="store_true", help="--install: replace a skill of that name you already have")
+    p.set_defaults(func=cmd_skills)
     p = sub.add_parser("mcp", help="MCP servers: list, add, remove; `tools` and `call` reach one from a command")
     p.set_defaults(func=cmd_mcp)
     m = p.add_subparsers(dest="action")

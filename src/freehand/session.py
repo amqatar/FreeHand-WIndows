@@ -1044,6 +1044,25 @@ def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
     return list(found.values())
 
 
+def bundled_skills() -> Path:
+    """Skills that ship with Freehand. None is loaded on its own: `freehand skills --install NAME` copies one."""
+    return Path(__file__).resolve().parent / "skills"
+
+
+def install_skill(name: str, force: bool = False) -> Path:
+    """Copy a bundled skill to the person's own skills directory. An existing file is kept unless *force*."""
+    source = bundled_skills() / name / "SKILL.md"
+    if not re.fullmatch(r"[a-z0-9-]+", name) or not source.is_file():
+        known = sorted(p.parent.name for p in bundled_skills().glob("*/SKILL.md"))
+        raise ValueError(f"No bundled skill called {name!r}. Available: {', '.join(known) or 'none'}.")
+    target = auth.home() / "skills" / name / "SKILL.md"
+    if target.exists() and not force:
+        raise FileExistsError(f"{target} exists; use --force to replace it.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    return target
+
+
 def _model_invocation(value: str | None) -> bool:
     """Whether a skill may be offered to the model. `disable-model-invocation: true` (or yes) in a SKILL.md's
     frontmatter keeps it out of the model's context while leaving it available to the person as a slash command."""

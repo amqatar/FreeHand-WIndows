@@ -1672,6 +1672,7 @@ function showEvent(ev) {
       }
       view.sent.push(ev.text);
       const mine = add(userNode(ev));
+      syncSurfaces();                                 // what came before it can no longer be answered
       mine.dataset.at = view.clock;
       if (!view.replaying) {                          // just sent: it settles into place; history is simply there
         mine.classList.add("fresh");
@@ -2022,7 +2023,7 @@ function renderMarkdown(node, text) {
   }
   clearTimeout(node._renderTimer);
   const template = document.createElement("template");
-  template.innerHTML = markdown(text);
+  template.innerHTML = markdown(text, true);
   // Moving a live image into a template's inert document restarts its load, even if its src is unchanged.
   const content = document.adoptNode(template.content);
   const focus = node.contains(document.activeElement) ? document.activeElement : null;
@@ -2036,6 +2037,7 @@ function renderMarkdown(node, text) {
     previous.querySelector(".code-bar > span").textContent = block.querySelector(".code-bar > span").textContent;
     block.replaceWith(previous);
   });
+  mountSurfaces(node, content);
   const images = new Map();
   const imageKey = (img) => JSON.stringify([img.dataset.path, img.alt ?? img.dataset.alt]);
   for (const img of node.querySelectorAll("img.md-img, code.md-img-error")) {
@@ -2057,6 +2059,43 @@ function renderMarkdown(node, text) {
   if (foot) node.append(foot);
   if (focus?.isConnected) focus.focus({ preventScroll: true });
   bindReplyImages(node);
+  syncSurfaces();
+}
+
+// A2UI surfaces (a2ui.js). A re-render during streaming keeps a surface already drawn, so what was typed into it and
+// where the focus was survive. A block that names a surface an earlier block of the same reply drew updates that one.
+function mountSurfaces(node, content) {
+  const before = [...node.querySelectorAll(".a2ui-host")], controllers = [];
+  content.querySelectorAll(".a2ui-host").forEach((host, i) => {
+    const source = host.dataset.a2ui, previous = before[i];
+    if (previous && previous.dataset.a2ui === source) {
+      host.replaceWith(previous);
+      if (previous._a2ui) controllers.push(previous._a2ui);
+      return;
+    }
+    const messages = a2uiParse(source)?.messages;
+    if (!messages) return;
+    try {
+      const ids = messages.map((m) => m[A2UI_MESSAGES.find((key) => key in m)].surfaceId);
+      const owner = controllers.find((c) => ids.some((id) => c.has(id)));
+      if (owner) { owner.update(messages); host.hidden = true; return; }
+      host._a2ui = a2uiMount(host, messages, { onAction: (event) => sendA2uiAction(event) });
+      controllers.push(host._a2ui);
+    } catch {
+      host.replaceChildren(el("pre", "a2ui-failed", source));   // a reply must still draw whatever a block holds
+    }
+  });
+}
+
+// A surface answers only until the conversation moves on: one with a message of the person after it, or already
+// answered, is shown as it was and cannot send again.
+function syncSurfaces() {
+  const last = [...log.querySelectorAll(".you")].pop();
+  for (const host of log.querySelectorAll(".a2ui-host")) {
+    if (!host._a2ui) continue;
+    const later = last && Boolean(last.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_PRECEDING);
+    if (later) host._a2ui.lock();
+  }
 }
 
 // Keep a character at the same screen height when wrapping changes, not merely the old scrollTop in pixels.
@@ -4287,25 +4326,7 @@ async function send(mode = "steer") {
     log.querySelector(".welcome")?.remove();
     view.sentPics = images.length ? images.map((i) => i.url) : null;
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
-    const sentSession = view.session, sentState = view.state;
-    const { result } = await api(at("message"), body);
-    if (view.session !== sentSession) return;
-    if (result === "queued") {
-      view.sentPics = null;
-      // New services publish the authoritative queue over SSE, including to other tabs. Never add a
-      // receipt from a late HTTP acknowledgement: the model may already have consumed that message.
-      if (!Array.isArray(view.state?.queued_messages)) {
-        const entry = { text: body.text || "(see the image)", mode, images };
-        view.waiting.push(waitingNode(entry));
-        syncOutbox();
-      }
-    } else {
-      view.turnStart = Date.now();
-      // The event stream can finish a fast turn before its HTTP acknowledgement reaches this window.
-      if (view.state === sentState) setState({ ...view.state, busy: true, stopping: false });
-      loadOverview().catch(() => {});                 // on the sidebar's list from its first message
-      view.relist = true;                             // and again once it is on disk: see model_call
-    }
+    await deliver(body, images);
   } catch (err) {
     view.sentPics = null;
     giveBack();
@@ -4313,6 +4334,46 @@ async function send(mode = "steer") {
     if (/freehand login/.test(err.message)) connect("chatgpt");
   } finally {
     view.sending = false;
+  }
+}
+
+// What send() does once the message is a body: post it, then follow the answer (queued, or a turn begun).
+async function deliver(body, images) {
+  const sentSession = view.session, sentState = view.state;
+  const { result } = await api(at("message"), body);
+  if (view.session !== sentSession) return;
+  if (result === "queued") {
+    view.sentPics = null;
+    // New services publish the authoritative queue over SSE, including to other tabs. Never add a
+    // receipt from a late HTTP acknowledgement: the model may already have consumed that message.
+    if (!Array.isArray(view.state?.queued_messages)) {
+      const entry = { text: body.text || "(see the image)", mode: body.mode, images };
+      view.waiting.push(waitingNode(entry));
+      syncOutbox();
+    }
+  } else {
+    view.turnStart = Date.now();
+    // The event stream can finish a fast turn before its HTTP acknowledgement reaches this window.
+    if (view.state === sentState) setState({ ...view.state, busy: true, stopping: false });
+    loadOverview().catch(() => {});                   // on the sidebar's list from its first message
+    view.relist = true;                               // and again once it is on disk: see model_call
+  }
+}
+
+// A button of an A2UI surface answers in the conversation as the person's next message. The composer's draft and
+// attachments are not touched; a failure is shown and thrown so the surface gives its buttons back.
+async function sendA2uiAction(event) {
+  const { userMessage, ...action } = event;
+  // A message that starts with / or ! would be run as a command of the person's; here it is only words.
+  const said = userMessage && !/^\s*[/!]/.test(userMessage) ? userMessage : "";
+  const text = (said ? `${said}\n\n` : "")
+    + "```json\n" + JSON.stringify({ a2ui_action: action }) + "\n```";
+  try {
+    if (!view.session) throw new Error("Open a session before answering this.");
+    await deliver({ mode: "steer", text, images: [] }, []);
+  } catch (err) {
+    notice(err.message);
+    throw err;
   }
 }
 
