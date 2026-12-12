@@ -97,6 +97,7 @@ freehand                  # interactive session in this directory
 freehand -c               # continue the last session here
 freehand -p "fix the failing test"   # headless: activity on stderr, the final summary on stdout
 freehand web              # the same sessions in a browser window
+freehand --env Work       # start in a saved environment (made in the web window): its folder and variables
 ```
 
 Every command, key, slash command and setting is in [docs/usage.md](docs/usage.md) and

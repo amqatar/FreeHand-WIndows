@@ -25,6 +25,9 @@ cd desktop; npm install; npm start   # desktop window
 Bash tool (exit codes, timeout kills the whole tree, UTF-8, folder names with spaces), background server, terminal
 pane tests, desktop window smoke check, desktop update/release script tests.
 
+Environments (`freehand --env`, the web dialog) work the same on Windows. Checked here without a model:
+variables reach Git Bash commands as typed (spaces, `=`, quotes, backslash paths).
+
 ## What does not, or is not proven
 - ACP editor integration (`acp`, `acp_mcp`): needs Unix sockets and `/tmp`. Windows Python has no `AF_UNIX`.
 - Persistent MCP servers fall back to normal per-call servers.

@@ -3318,8 +3318,139 @@ function welcome(still = false) {
     else where.append(icon("folder"), el("span", "", "Work in"), el("b", "", baseName(view.cwd)), icon("chev"));
     where.addEventListener("click", () => pickProject(where));
     box.append(where);
+    const env = el("button", "chip where env");
+    env.type = "button";
+    env.title = "Folders and variables saved under a name";
+    const chosen = activeEnvironment()?.name || "None";
+    env.append(icon("gear"), el("span", "", "Environment"), el("b", "", chosen), icon("chev"));
+    env.addEventListener("click", () => pickEnvironment());
+    box.append(env);
   }
   return box;
+}
+
+// ---- environments: folders and variables saved under a name, picked before a conversation starts -----------------
+// Only the conversation started from one gets its variables; choosing another project clears the choice, because
+// the server starts the conversation in the environment's own folder.
+function setEnvironment(env) {
+  view.environment = env ? { id: env.id, name: env.name, cwd: view.cwd } : null;   // the folder it was chosen for
+  document.querySelectorAll(".welcome .env b").forEach((b) => { b.textContent = env ? env.name : "None"; });
+}
+
+// The choice holds only while the page is still on the folder it was made for: a project opened any other way
+// (a conversation of another project, a new one from the menu) ends it, as the server starts the conversation in the
+// environment's own folder.
+function activeEnvironment() {
+  if (view.environment && view.environment.cwd !== view.cwd) view.environment = null;
+  return view.environment;
+}
+
+async function useEnvironment(env) {
+  if (env.folders[0] && env.folder_exists === false) {
+    notice(`${env.folders[0]} does not exist. Edit the environment to point at a folder that does.`);
+    return;
+  }
+  if (env.folders[0]) await openFolder(env.folders[0]);
+  setEnvironment(env);
+}
+
+async function pickEnvironment() {
+  let saved;
+  try { saved = (await api("/api/environments")).environments; } catch (err) { notice(err.message); return; }
+  const chosen = activeEnvironment();
+  const current = chosen && saved.find((e) => e.id === chosen.id);
+  if (chosen && !current) setEnvironment(null);
+  const count = (e) => `${e.variables.length} ${e.variables.length === 1 ? "variable" : "variables"}`;
+  const options = [{ value: { none: true }, label: "No environment", current: !current,
+                     detail: "The folder shown, and the settings every conversation gets" }];
+  for (const e of saved) {
+    options.push({ value: { use: e }, label: e.name, current: current?.id === e.id,
+                   detail: `${e.folders[0] ? short(e.folders[0]) : "No folder"} · ${count(e)}` });
+  }
+  if (current) options.push({ value: { edit: current }, label: `Edit ${current.name}…` });
+  options.push({ value: { edit: null }, label: "New environment…" });
+  const picked = await choose("Environment", "Folders and variables saved under a name. Only a conversation "
+    + "started from it gets them.", options);
+  if (!picked) return;
+  if (picked.none) return setEnvironment(null);
+  if (picked.use) return useEnvironment(picked.use);
+  const result = await editEnvironment(picked.edit);
+  if (!result) return;
+  if (result.removed) {
+    if (view.environment?.id === result.removed) setEnvironment(null);
+    return;
+  }
+  const again = (await api("/api/environments")).environments.find((e) => e.id === result.saved);
+  if (again) await useEnvironment(again);
+}
+
+async function editEnvironment(env) {
+  let full = { name: "", folders: [], variables_text: "" };
+  try { if (env) full = await api(`/api/environments/${env.id}`); } catch (err) { notice(err.message); return null; }
+  const result = await openDialog((box, done) => {
+    const form = el("form", "env-form");
+    const name = el("input");
+    name.type = "text";
+    name.value = full.name;
+    name.placeholder = "Name";
+    name.setAttribute("aria-label", "Name");
+    const folders = el("textarea");
+    folders.rows = 3;
+    folders.value = full.folders.join("\n");
+    folders.placeholder = "Folders, one per line. The first is where the conversation starts.";
+    folders.setAttribute("aria-label", "Folders");
+    folders.spellcheck = false;
+    const vars = el("textarea", "env-vars" + (full.variables_text ? " masked" : ""));
+    vars.rows = 6;
+    vars.value = full.variables_text;
+    vars.placeholder = "KEY=value, one per line";
+    vars.setAttribute("aria-label", "Environment variables");
+    vars.spellcheck = false;
+    vars.autocomplete = "off";
+    const show = el("input");
+    show.type = "checkbox";
+    show.checked = !full.variables_text;
+    show.addEventListener("change", () => vars.classList.toggle("masked", !show.checked));
+    const showLabel = el("label", "ask");
+    showLabel.append(show, " Show values");
+    const problem = el("p", "env-error");
+    problem.setAttribute("role", "alert");
+    const row = el("div", "row");
+    const cancel = el("button", "btn", "Cancel"), save = el("button", "btn ink", env ? "Save" : "Create environment");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => done(null));
+    row.append(showLabel);
+    if (env) {
+      const remove = el("button", "btn danger", "Delete");
+      remove.type = "button";
+      remove.addEventListener("click", () => done({ remove: env.id }));
+      row.append(remove);
+    }
+    row.append(cancel, save);
+    form.append(el("h2", "", env ? "Edit environment" : "New environment"), name, folders, vars, problem, row);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      problem.textContent = "";
+      try {
+        const made = await api("/api/environments", { id: env?.id, name: name.value, variables_text: vars.value,
+                                                      folders: folders.value.split("\n") });
+        done({ saved: made.id });
+      } catch (err) { problem.textContent = err.message; }
+    });
+    box.append(form);
+    setTimeout(() => name.focus());
+  });
+  if (!result || !result.remove) return result;
+  const sure = await confirmDialog("Delete this environment?", `${full.name} is removed. Conversations already started `
+    + "from it keep what they got.", "Delete", { danger: true });
+  if (!sure) return null;
+  try {
+    await api("/api/environments/delete", { id: result.remove });
+  } catch (err) {
+    notice(err.message);
+    return null;
+  }
+  return { removed: result.remove };
 }
 
 // The welcome page's project picker: a panel of its own, as the model picker is, so that a long list scrolls under
@@ -3644,7 +3775,10 @@ function watchServer(id, stream) {
 }
 
 async function createSession() {
-  const extra = window.freehandNewSession?.() || {};      // a worktree of its own, chosen under the message
+  // a worktree of its own, chosen under the message; and the environment chosen on the welcome page
+  const extra = { ...(window.freehandNewSession?.() || {}) };
+  const environment = activeEnvironment();
+  if (environment) extra.environment = environment.id;
   const made = (id) => {
     dispatchEvent(new CustomEvent("freehand-session-created", { detail: { id, ...extra } }));
     return id;
@@ -3652,6 +3786,10 @@ async function createSession() {
   try {
     return made((await api("/api/sessions", { ...locationBody(), ...extra })).id);
   } catch (err) {
+    if (err.code === "no_environment") {              // deleted in another window since it was chosen
+      setEnvironment(null);
+      throw new Error("That environment was deleted. Choose another, or none, and send again.");
+    }
     if (err.code !== "needs_trust") throw err;
     // the folder on a line of its own, where it can be read, and what trusting it does and does not mean
     const about = el("div");

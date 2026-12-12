@@ -35,7 +35,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import __version__, connections, export, mcp, modelicons, session, ui, usercommands, workbench
+from freehand import (__version__, connections, environments, export, mcp, modelicons, session, ui, usercommands,
+                      workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
@@ -731,7 +732,22 @@ class Hub:
             found.append((str(name), path.read_bytes()))
         return found
 
-    def create(self, cwd: Path | None, worktree: Any = None) -> Controller:
+    def environment(self, env_id: Any) -> dict[str, Any] | None:
+        """The saved environment a new session is asked to start from, if one is."""
+        if not env_id:
+            return None
+        try:
+            return environments.get(str(env_id))
+        except environments.EnvironmentError as exc:     # a deleted one, in another window, is told apart
+            raise ApiError(400, str(exc), "no_environment" if "No such" in str(exc) else "error") from None
+
+    def environment_list(self) -> list[dict[str, Any]]:
+        try:
+            return environments.load()
+        except environments.EnvironmentError as exc:
+            raise ApiError(400, str(exc)) from None
+
+    def create(self, cwd: Path | None, worktree: Any = None, overrides: dict[str, Any] | None = None) -> Controller:
         """A new session in *cwd*, started as the terminal interface starts one: whether the folder's AGENTS.md and
         skills are loaded follows whether it is trusted, and a folder nobody has decided about is asked about first
         (code "needs_trust")."""
@@ -747,9 +763,9 @@ class Hub:
             base = str(worktree.get("base") or "")
             target = gitflow.new_worktree(cwd, worktree.get("branch"), base)
             d = session.create(target, interactive=True, worktree={"project": cwd, "branch": worktree["branch"],
-                                                                   "base": base}, web=True)
+                                                                   "base": base}, web=True, overrides=overrides)
         else:
-            d = session.create(cwd, interactive=True, web=True)
+            d = session.create(cwd, interactive=True, web=True, overrides=overrides)
         if str(cwd) in ((session.load_settings().get("web_projects") or {}).get("hidden") or []):
             self.list_project(cwd, True)              # worked in again: it is a project of the sidebar again
         with self.lock:
@@ -941,6 +957,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"commands": hub.commands(hub.location(query), hub.controller(sid) if sid else None)})
         elif parts == ["api", "settings"]:
             self.json(hub.settings(hub.location(query)))
+        elif parts == ["api", "environments"]:         # names of the variables only: values stay in the file
+            self.json({"environments": [
+                {"id": e["id"], "name": e["name"], "folders": e["folders"], "variables": list(e["variables"]),
+                 "folder_exists": not e["folders"] or Path(e["folders"][0]).expanduser().is_dir()}
+                for e in hub.environment_list()]})
+        elif len(parts) == 3 and parts[:2] == ["api", "environments"]:
+            env = hub.environment(parts[2])
+            self.json({"id": env["id"], "name": env["name"], "folders": env["folders"],
+                       "variables_text": environments.format_variables(env["variables"])})
         elif parts == ["api", "search"]:
             q = str(query.get("q") or "")[:200]
             self.json({"hits": hub.search(q), "projects": hub.found_projects(q, hub.location(query))})
@@ -1133,8 +1158,26 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "trust"]:
             session.set_trust(hub.folder(data.get("cwd")), bool(data.get("trusted")))
             return {"ok": True}
+        if parts == ["api", "environments"]:
+            try:
+                made = environments.save(data.get("name"), list(data.get("folders") or []),
+                                         environments.parse_variables(data.get("variables_text")), data.get("id"))
+            except environments.EnvironmentError as exc:
+                raise ApiError(400, str(exc)) from None
+            return {"id": made["id"]}
+        if parts == ["api", "environments", "delete"]:
+            try:
+                environments.delete(str(data.get("id")))
+            except environments.EnvironmentError as exc:
+                raise ApiError(400, str(exc)) from None
+            return {"ok": True}
         if parts == ["api", "sessions"]:
-            return {"id": hub.create(hub.location(data), data.get("worktree")).dir.name}
+            env = hub.environment(data.get("environment"))
+            if env is None:
+                return {"id": hub.create(hub.location(data), data.get("worktree")).dir.name}
+            where = hub.folder(env["folders"][0]) if env["folders"] else hub.location(data)
+            overrides = environments.session_overrides(env, session.load_settings().get("shell_environment_policy"))
+            return {"id": hub.create(where, data.get("worktree"), overrides or None).dir.name}
         if parts == ["api", "projects"]:
             return {"path": hub.list_project(data.get("path"), not data.get("remove"))}
         if parts == ["api", "settings"]:
