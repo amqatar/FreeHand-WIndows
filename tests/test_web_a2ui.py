@@ -92,5 +92,149 @@ def test_pointer_refuses_proto_segments(page):
     assert got == [[False, False, False], True, True, True]
 
 
+# ---- drawing ---------------------------------------------------------------------------------------------------------
+
+def mount(page, components, data=None, readonly=False, surface_id="s1"):
+    messages = [surface(components, data, surface_id)]
+    page.eval(f"""(() => {{
+      window.actions = [];
+      const host = document.createElement('div');
+      host.id = 'host';
+      log.replaceChildren(host);
+      window.m = a2uiMount(host, {json.dumps(messages)},
+        {{readOnly: {json.dumps(readonly)}, onAction: (event) => {{ window.actions.push(event); }}}});
+    }})()""")
+
+
+def text(id, value, **more):
+    return {"id": id, "component": "Text", "text": value, **more}
+
+
+def test_draws_each_component(page):
+    mount(page, [
+        {"id": "root", "component": "Card", "child": "col"},
+        {"id": "col", "component": "Column", "children": ["h", "row", "list", "div", "tabs", "name", "ok", "pick",
+                                                          "many", "vol", "ico", "btn"]},
+        text("h", "# Title", variant="body"),
+        {"id": "row", "component": "Row", "children": ["a", "b"]},
+        text("a", "A", weight=1), text("b", "B", variant="caption"),
+        {"id": "list", "component": "List", "direction": "horizontal", "children": ["a"]},
+        {"id": "div", "component": "Divider"},
+        {"id": "tabs", "component": "Tabs", "tabs": [{"title": "One", "child": "t1"}, {"title": "Two", "child": "t2"}]},
+        text("t1", "first"), text("t2", "second"),
+        {"id": "name", "component": "TextField", "label": "Name", "value": {"@path": "/name"}},
+        {"id": "ok", "component": "CheckBox", "label": "Agree", "value": {"@path": "/agree"}},
+        {"id": "pick", "component": "ChoicePicker", "variant": "mutuallyExclusive", "label": "Way",
+         "options": [{"label": "Email", "value": "e"}, {"label": "Phone", "value": "p"}], "value": {"@path": "/way"}},
+        {"id": "many", "component": "ChoicePicker", "variant": "multipleSelection", "displayStyle": "chips",
+         "options": [{"label": "X", "value": "x"}, {"label": "Y", "value": "y"}], "value": {"@path": "/many"}},
+        {"id": "vol", "component": "Slider", "label": "Level", "min": 0, "max": 10, "value": {"@path": "/vol"}},
+        {"id": "ico", "component": "Icon", "name": "check"},
+        {"id": "btn", "component": "Button", "variant": "primary", "child": "bt",
+         "action": {"event": {"name": "go", "context": {}}}},
+        text("bt", "Go"),
+    ], {"name": "Ann", "agree": True, "way": ["p"], "many": ["y"], "vol": 4})
+    got = page.eval("""(() => {
+      const q = (s) => document.querySelector('#host ' + s);
+      return [q('.a2ui-card .a2ui-col') !== null, q('.a2ui-text[data-level="1"]').textContent,
+        q('.a2ui-text.caption').textContent, q('.a2ui-list.a2ui-row') !== null, q('hr.a2ui-divider') !== null,
+        q('input[type=text]').value, q('input[type=checkbox]').checked,
+        q('input[type=radio]:checked').value, [...document.querySelectorAll('#host .chips input:checked')]
+          .map(i => i.value).join(), q('input[type=range]').value, q('svg.a2ui-icon path').getAttribute('d').length > 5,
+        q('button.a2ui-button.primary').textContent, q('.a2ui-tab[aria-selected=true]').textContent,
+        q('.a2ui-tabpanel:not([hidden])').textContent];
+    })()""")
+    assert got == [True, "Title", "B", True, True, "Ann", True, "p", "y", "4", True, "Go", "One", "first"]
+    # keyboard: arrow right selects the second tab and shows its panel
+    page.eval("document.querySelector('.a2ui-tab').dispatchEvent("
+              "new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}))")
+    assert page.eval("document.querySelector('.a2ui-tabpanel:not([hidden])').textContent") == "second"
+    assert page.eval("document.activeElement.textContent") == "Two"
+
+
+def test_binding_updates_text_when_field_typed(page):
+    mount(page, [
+        {"id": "root", "component": "Column", "children": ["name", "hello"]},
+        {"id": "name", "component": "TextField", "label": "Name", "value": {"@path": "/name"}},
+        text("hello", {"@call": "formatString", "args": {"value": "Hello ${/name}!"}}),
+    ], {"name": "Ann"})
+    assert page.eval("document.querySelector('.a2ui-text').textContent") == "Hello Ann!"
+    page.eval("""(() => { const i = document.querySelector('#host input'); i.focus(); i.value = 'Bo';
+      i.dispatchEvent(new Event('input', {bubbles: true})); })()""")
+    assert page.eval("document.querySelector('.a2ui-text').textContent") == "Hello Bo!"
+    assert page.eval("m.store.read('s1', '/name')") == "Bo"
+    assert page.eval("document.activeElement === document.querySelector('#host input')")
+
+
+def test_template_children_repeat_per_item(page):
+    mount(page, [
+        {"id": "root", "component": "List", "children": {"path": "/items", "componentId": "row"}},
+        {"id": "row", "component": "Row", "children": ["label"]},
+        text("label", {"@path": "name"}),
+    ], {"items": [{"name": "one"}, {"name": "two"}, {"name": "three"}]})
+    assert page.eval("[...document.querySelectorAll('#host .a2ui-text')].map(n => n.textContent).join()") == \
+        "one,two,three"
+
+
+def test_hostile_text_is_inert(page):
+    evil = "<img src=x onerror=window.hit=1><script>window.hit=2</script>"
+    mount(page, [{"id": "root", "component": "Column", "children": ["a", "b", "c"]},
+                 text("a", evil), {"id": "b", "component": "Button", "child": "a",
+                                   "action": {"event": {"name": evil, "context": {}}}},
+                 {"id": "c", "component": "TextField", "label": evil, "value": evil}])
+    assert page.eval("window.hit === undefined")
+    assert page.eval("document.querySelector('#host img, #host script') === null")
+    assert page.eval("document.querySelector('#host .a2ui-text').textContent") == evil
+
+
+def test_links_only_http_https(page):
+    mount(page, [{"id": "root", "component": "Row", "children": ["bad", "worse", "good"]},
+                 text("t", "x"),
+                 {"id": "bad", "component": "Button", "child": "t",
+                  "action": {"functionCall": {"@call": "openUrl", "args": {"url": "javascript:window.hit=1"}}}},
+                 {"id": "worse", "component": "Button", "child": "t",
+                  "action": {"functionCall": {"@call": "openUrl", "args": {"url": "data:text/html,<b>x</b>"}}}},
+                 {"id": "good", "component": "Button", "child": "t",
+                  "action": {"functionCall": {"@call": "openUrl", "args": {"url": "https://example.org/a"}}}}])
+    page.eval("window.opened = []; window.open = (...args) => { window.opened.push(args); return null; }")
+    page.eval("document.querySelectorAll('#host button').forEach(b => b.click())")
+    assert page.eval("window.opened") == [["https://example.org/a", "_blank", "noopener,noreferrer"]]
+    assert page.eval("window.hit === undefined && document.querySelector('#host a') === null")
+
+
+def test_remote_image_not_loaded_and_data_image_is(page):
+    pixel = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kg"
+             "AAAABJRU5ErkJggg==")
+    mount(page, [{"id": "root", "component": "Row", "children": ["remote", "local"]},
+                 {"id": "remote", "component": "Image", "url": "https://example.org/x.png", "description": "far"},
+                 {"id": "local", "component": "Image", "url": pixel, "description": "near"}])
+    assert page.eval("document.querySelectorAll('#host img').length") == 1
+    assert page.eval("document.querySelector('#host img').alt") == "near"
+    assert page.eval("document.querySelector('#host .a2ui-unknown').textContent") == "(image: far)"
+
+
+def test_cycle_and_missing_child_do_not_hang(page):
+    mount(page, [{"id": "root", "component": "Column", "children": ["loop", "ghost"]},
+                 {"id": "loop", "component": "Card", "child": "root"}])
+    assert page.eval("document.querySelectorAll('#host .a2ui-unknown').length") >= 2
+
+
+def test_unknown_component_shows_placeholder_with_name(page):
+    mount(page, [{"id": "root", "component": "Column", "children": ["v", "t"]},
+                 {"id": "v", "component": "Video", "url": "https://example.org/v.mp4"}, text("t", "still here")])
+    assert page.eval("document.querySelector('#host .a2ui-unknown').textContent") == "(Video)"
+    assert page.eval("document.querySelector('#host .a2ui-text').textContent") == "still here"
+
+
+def test_fields_have_labels_and_are_keyboard_reachable(page):
+    mount(page, [{"id": "root", "component": "Column", "children": ["n", "c"]},
+                 {"id": "n", "component": "TextField", "label": "Your name", "value": {"@path": "/n"}},
+                 {"id": "c", "component": "CheckBox", "label": "Agree", "value": {"@path": "/c"}}],
+          {"n": "", "c": False})
+    assert page.eval("[...document.querySelectorAll('#host input')].every(i => i.labels.length === 1)")
+    assert page.eval("[...document.querySelectorAll('#host input')].every(i => i.tabIndex === 0)")
+    assert page.eval("document.querySelector('#host input').labels[0].textContent") == "Your name"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
