@@ -112,3 +112,30 @@ def test_file_lock_blocks_second_holder(tmp_path):
     assert got and got[0] - t0 >= 0.4
     f1.close()
     f2.close()
+
+
+def test_flock_module_nonblocking_raises_blockingioerror(tmp_path):
+    fl = winplat.flock_module
+    a = open(tmp_path / "n", "a+")
+    b = open(tmp_path / "n", "a+")
+    fl.flock(a, fl.LOCK_EX | fl.LOCK_NB)
+    with pytest.raises(BlockingIOError):
+        fl.flock(b, fl.LOCK_EX | fl.LOCK_NB)
+    fl.flock(a, fl.LOCK_UN)
+    fl.flock(b, fl.LOCK_EX | fl.LOCK_NB)  # free now
+    fl.flock(b, fl.LOCK_UN)
+    a.close()
+    b.close()
+
+
+def test_flock_module_takes_a_bare_fd(tmp_path):
+    import os
+    fl = winplat.flock_module
+    p = tmp_path / "fd"
+    p.write_text("x")
+    fd = os.open(p, os.O_RDONLY if not winplat.IS_WINDOWS else os.O_RDWR)
+    try:
+        fl.flock(fd, fl.LOCK_SH | fl.LOCK_NB)
+        fl.flock(fd, fl.LOCK_UN)
+    finally:
+        os.close(fd)

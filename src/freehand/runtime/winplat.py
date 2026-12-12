@@ -97,35 +97,55 @@ def kill_group(proc: "subprocess.Popen", sig: "int | None" = None) -> None:
         pass
 
 
-def file_lock(fileobj, exclusive: bool = True) -> None:
-    """Block until the lock is held. POSIX: flock. Windows: a lock on the first byte (always exclusive)."""
-    if IS_WINDOWS:
+class _WindowsFlock:
+    """The part of `fcntl` that Freehand uses, on Windows: flock on a file object or a bare fd. Windows has no shared
+    byte-range lock here, so LOCK_SH is taken as exclusive: a probe with LOCK_NB still tells whether another process
+    holds the lock."""
+    LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8
+
+    @staticmethod
+    def _fd(f) -> int:
+        return f if isinstance(f, int) else f.fileno()
+
+    def flock(self, f, op: int) -> None:
         import msvcrt
-        while True:
-            pos = fileobj.tell()
-            try:
-                fileobj.seek(0)
-                msvcrt.locking(fileobj.fileno(), msvcrt.LK_NBLCK, 1)
+        fd = self._fd(f)
+        pos = os.lseek(fd, 0, os.SEEK_CUR)
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            if op & self.LOCK_UN:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
                 return
-            except OSError:
-                time.sleep(0.05)
-            finally:
-                fileobj.seek(pos)
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    return
+                except OSError:
+                    if op & self.LOCK_NB:
+                        raise BlockingIOError(11, "lock held by another process") from None
+                    time.sleep(0.05)
+                    os.lseek(fd, 0, os.SEEK_SET)
+        finally:
+            os.lseek(fd, pos, os.SEEK_SET)
+
+
+def _flock_module():
+    if IS_WINDOWS:
+        return _WindowsFlock()
     import fcntl
-    fcntl.flock(fileobj, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    return fcntl
+
+
+flock_module = _flock_module()   # `fcntl` on POSIX; a stand-in with the same flock/LOCK_* names on Windows
+
+
+def file_lock(fileobj, exclusive: bool = True) -> None:
+    """Block until the lock is held."""
+    flock_module.flock(fileobj, flock_module.LOCK_EX if exclusive else flock_module.LOCK_SH)
 
 
 def file_unlock(fileobj) -> None:
-    if IS_WINDOWS:
-        import msvcrt
-        pos = fileobj.tell()
-        try:
-            fileobj.seek(0)
-            msvcrt.locking(fileobj.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
-        finally:
-            fileobj.seek(pos)
-        return
-    import fcntl
-    fcntl.flock(fileobj, fcntl.LOCK_UN)
+    flock_module.flock(fileobj, flock_module.LOCK_UN)

@@ -28,9 +28,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 try:
-    import fcntl
-except ImportError:  # Windows: refreshes are not serialized across processes
-    fcntl = None  # type: ignore[assignment]
+    from . import winplat as _win
+except ImportError:                    # run as a script (container mode)
+    import winplat as _win  # noqa: E402
+fcntl = _win.flock_module
 
 try:
     from .. import __version__ as _version

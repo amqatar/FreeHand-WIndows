@@ -45,10 +45,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None  # type: ignore[assignment]
+fcntl = None  # set from the Windows helper below, once it is imported
 
 try:                                   # imported as freehand.runtime.agent
     from . import auth as _auth
@@ -67,6 +64,7 @@ except ImportError:                    # run as a script (container mode): its o
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import winplat as _win  # noqa: E402
+fcntl = _win.flock_module
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
