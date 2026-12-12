@@ -236,5 +236,82 @@ def test_fields_have_labels_and_are_keyboard_reachable(page):
     assert page.eval("document.querySelector('#host input').labels[0].textContent") == "Your name"
 
 
+# ---- in a reply ------------------------------------------------------------------------------------------------------
+
+FORM = [
+    {"id": "root", "component": "Column", "children": ["name", "hello"]},
+    {"id": "name", "component": "TextField", "label": "Name", "value": {"@path": "/name"}},
+    {"id": "hello", "component": "Text", "text": {"@path": "/name"}},
+]
+
+
+def block(*messages):
+    return "```a2ui\n" + "\n".join(json.dumps(m) for m in messages) + "\n```"
+
+
+def reply(page, source):
+    page.eval(f"""(() => {{
+      window.node = el('div', 'say');
+      log.replaceChildren(node);
+      renderMarkdown(node, {json.dumps(source)});
+    }})()""")
+
+
+def test_closed_valid_fence_becomes_ui(page):
+    reply(page, "Here you go:\n\n" + block(surface(FORM, {"name": "Ann"})) + "\n\nDone.")
+    assert page.eval("document.querySelectorAll('.say .a2ui-surface').length") == 1
+    assert page.eval("document.querySelector('.say .code') === null")
+    assert page.eval("document.querySelector('.say input').value") == "Ann"
+    assert page.eval("[...document.querySelectorAll('.say > p')].map(p => p.textContent).join('|')") == \
+        "Here you go:|Done."
+
+
+def test_open_or_invalid_fence_stays_code(page):
+    reply(page, "```a2ui\n" + json.dumps(surface(FORM))[:40])
+    assert page.eval("document.querySelectorAll('.say .code').length") == 1
+    reply(page, "```a2ui\n{not json}\n```")
+    assert page.eval("document.querySelectorAll('.say .code').length") == 1
+    assert page.eval("document.querySelector('.say .a2ui-host') === null")
+    reply(page, "```a2ui\n" + json.dumps({"version": "0.8", "surfaceUpdate": {}}) + "\n```")
+    assert page.eval("document.querySelectorAll('.say .code').length") == 1
+
+
+def test_streaming_shows_code_until_the_close_then_ui(page):
+    source = block(surface(FORM, {"name": "Ann"}))
+    page.eval(f"""(() => {{
+      window.node = el('div', 'say');
+      log.replaceChildren(node);
+      const text = {json.dumps(source)}, seen = [];
+      for (let k = 1; k <= text.length; k += 7) {{
+        renderMarkdown(node, text.slice(0, k));
+        seen.push(node.querySelector('.a2ui-surface') !== null);
+      }}
+      renderMarkdown(node, text);
+      window.seen = seen;
+    }})()""")
+    seen = page.eval("window.seen")
+    assert not any(seen[:-1]) and page.eval("document.querySelectorAll('.say .a2ui-surface').length") == 1
+
+
+def test_rerender_keeps_typed_value_and_focus(page):
+    source = "Intro\n\n" + block(surface(FORM, {"name": ""}))
+    reply(page, source)
+    page.eval("""(() => { const i = document.querySelector('.say input'); window.first = i; i.focus();
+      i.value = 'Typed'; i.dispatchEvent(new Event('input', {bubbles: true})); })()""")
+    page.eval(f"renderMarkdown(node, {json.dumps(source + chr(10) + chr(10) + 'More text arriving')})")
+    assert page.eval("document.querySelector('.say input') === window.first")
+    assert page.eval("document.querySelector('.say input').value") == "Typed"
+    assert page.eval("document.activeElement === window.first")
+    assert "More text arriving" in page.eval("node.textContent")
+
+
+def test_second_block_same_surface_updates_in_place(page):
+    update = msg(updateDataModel={"surfaceId": "s1", "path": "/name", "value": "Changed"})
+    reply(page, block(surface(FORM, {"name": "Ann"})) + "\n\nlater\n\n" + block(update))
+    assert page.eval("document.querySelectorAll('.say .a2ui-surface').length") == 1
+    assert page.eval("document.querySelector('.say input').value") == "Changed"
+    assert page.eval("document.querySelector('.say > .a2ui-host:last-of-type').hidden") is True
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

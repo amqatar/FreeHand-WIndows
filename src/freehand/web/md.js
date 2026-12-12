@@ -886,7 +886,11 @@ function markdown(source) {
       flush();
       const body = [];
       for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
-      out.push(codeBlock(body.join("\n"), fence[2]));
+      // Only a closed block that parses becomes UI; while it is still being written it reads as the code it is.
+      const surface = fence[2] === "a2ui" && i < lines.length && typeof a2uiParse === "function"
+        && a2uiParse(body.join("\n"));
+      out.push(surface ? `<div class="a2ui-host" data-a2ui="${esc(body.join("\n"))}"></div>`
+        : codeBlock(body.join("\n"), fence[2]));
     } else if (display && display.html) {
       flush();
       out.push(display.html);

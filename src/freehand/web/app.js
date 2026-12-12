@@ -2036,6 +2036,7 @@ function renderMarkdown(node, text) {
     previous.querySelector(".code-bar > span").textContent = block.querySelector(".code-bar > span").textContent;
     block.replaceWith(previous);
   });
+  mountSurfaces(node, content);
   const images = new Map();
   const imageKey = (img) => JSON.stringify([img.dataset.path, img.alt ?? img.dataset.alt]);
   for (const img of node.querySelectorAll("img.md-img, code.md-img-error")) {
@@ -2057,6 +2058,39 @@ function renderMarkdown(node, text) {
   if (foot) node.append(foot);
   if (focus?.isConnected) focus.focus({ preventScroll: true });
   bindReplyImages(node);
+  syncSurfaces();
+}
+
+// A2UI surfaces (a2ui.js). A re-render during streaming keeps a surface already drawn, so what was typed into it and
+// where the focus was survive. A block that names a surface an earlier block of the same reply drew updates that one.
+function mountSurfaces(node, content) {
+  const before = [...node.querySelectorAll(".a2ui-host")], controllers = [];
+  content.querySelectorAll(".a2ui-host").forEach((host, i) => {
+    const source = host.dataset.a2ui, previous = before[i];
+    if (previous && previous.dataset.a2ui === source) {
+      host.replaceWith(previous);
+      if (previous._a2ui) controllers.push(previous._a2ui);
+      return;
+    }
+    const messages = a2uiParse(source)?.messages;
+    if (!messages) return;
+    const ids = messages.map((m) => m[A2UI_MESSAGES.find((key) => key in m)].surfaceId);
+    const owner = controllers.find((c) => ids.some((id) => c.has(id)));
+    if (owner) { owner.update(messages); host.hidden = true; return; }
+    host._a2ui = a2uiMount(host, messages, { onAction: (event) => sendA2uiAction(event) });
+    controllers.push(host._a2ui);
+  });
+}
+
+// A surface answers only until the conversation moves on: one with a message of the person after it, or already
+// answered, is shown as it was and cannot send again.
+function syncSurfaces() {
+  const last = [...log.querySelectorAll(".you")].pop();
+  for (const host of log.querySelectorAll(".a2ui-host")) {
+    if (!host._a2ui) continue;
+    const later = last && Boolean(last.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_PRECEDING);
+    if (later) host._a2ui.setReadOnly(true);
+  }
 }
 
 // Keep a character at the same screen height when wrapping changes, not merely the old scrollTop in pixels.
