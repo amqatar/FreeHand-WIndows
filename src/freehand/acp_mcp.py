@@ -6,7 +6,6 @@ A separate process group per server lets cancellation stop HTTP requests as well
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import queue
@@ -23,6 +22,8 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from freehand import mcp, session
+from freehand.runtime import winplat
+from freehand.runtime.winplat import flock_module as fcntl
 
 MAX_BYTES = 16 * 1024 * 1024
 MARKER = ".state/acp-mcp.json"
@@ -167,7 +168,7 @@ class Slot:
             if proc:
                 # Killing the whole group also closes any browser/MCP descendants started by the server.
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    winplat.kill_group(proc)
                 proc.wait()
                 proc.stdin.close()
                 proc.stdout.close()
@@ -188,7 +189,7 @@ class Slot:
                                else [sys.executable, "-m", "freehand.acp_mcp"])
                     self.proc = subprocess.Popen(command,
                                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                                                 stderr=subprocess.DEVNULL, **winplat.group_kwargs())
                     proc, replies = self.proc, self.replies
                     proc.stdin.write((json.dumps({"name": self.name, "spec": self.spec}) + "\n").encode())
 
