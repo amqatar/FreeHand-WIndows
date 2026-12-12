@@ -13,6 +13,7 @@ add model tools, change messages, or introduce automatic agent workflows.
   The shortcuts appear beside the composer. Queued text and images can be taken back before delivery;
   stopping or a failed turn returns unstarted follow-ups to the input.
 - The new-conversation page uses the README's outlined handwritten tagline beneath a large Freehand logo.
+- A reply can hold a small interface (card, list, form, buttons) written as an A2UI block; see [a2ui.md](a2ui.md).
 
 ## Files and code
 
