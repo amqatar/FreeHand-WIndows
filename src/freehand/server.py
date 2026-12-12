@@ -738,6 +738,12 @@ class Hub:
             return None
         try:
             return environments.get(str(env_id))
+        except environments.EnvironmentError as exc:     # a deleted one, in another window, is told apart
+            raise ApiError(400, str(exc), "no_environment" if "No such" in str(exc) else "error") from None
+
+    def environment_list(self) -> list[dict[str, Any]]:
+        try:
+            return environments.load()
         except environments.EnvironmentError as exc:
             raise ApiError(400, str(exc)) from None
 
@@ -952,8 +958,10 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["api", "settings"]:
             self.json(hub.settings(hub.location(query)))
         elif parts == ["api", "environments"]:         # names of the variables only: values stay in the file
-            self.json({"environments": [{"id": e["id"], "name": e["name"], "folders": e["folders"],
-                                         "variables": list(e["variables"])} for e in environments.load()]})
+            self.json({"environments": [
+                {"id": e["id"], "name": e["name"], "folders": e["folders"], "variables": list(e["variables"]),
+                 "folder_exists": not e["folders"] or Path(e["folders"][0]).expanduser().is_dir()}
+                for e in hub.environment_list()]})
         elif len(parts) == 3 and parts[:2] == ["api", "environments"]:
             env = hub.environment(parts[2])
             self.json({"id": env["id"], "name": env["name"], "folders": env["folders"],

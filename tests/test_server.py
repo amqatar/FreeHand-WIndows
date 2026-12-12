@@ -1367,7 +1367,7 @@ def test_environments_list_never_returns_values(tmp_path, client):
     status, listed = client.request("/api/environments")
     assert status == 200 and "hunter2" not in json.dumps(listed)
     assert listed["environments"] == [{"id": made["id"], "name": "Work", "folders": [str(tmp_path)],
-                                       "variables": ["SECRET", "PLAIN"]}]
+                                       "variables": ["SECRET", "PLAIN"], "folder_exists": True}]
 
 
 def test_environment_round_trip_through_the_api(tmp_path, client):
@@ -1402,6 +1402,28 @@ def test_session_from_an_environment_starts_in_its_folder_with_its_variables(tmp
     assert json.loads((d / "session.json").read_text())["cwd"] == str(folder.resolve())
     assert json.loads((d / "config.json").read_text())["shell_environment_policy"] == {
         "set": {"MYVAR": "hello world"}}
+
+
+def test_environment_list_says_whether_the_first_folder_exists(tmp_path, client):
+    client.request("/api/environments", {"name": "Here", "folders": [str(tmp_path)], "variables_text": ""})
+    client.request("/api/environments", {"name": "Gone", "folders": [str(tmp_path / "gone")], "variables_text": ""})
+    client.request("/api/environments", {"name": "None", "folders": [], "variables_text": ""})
+    listed = {e["name"]: e["folder_exists"] for e in client.request("/api/environments")[1]["environments"]}
+    assert listed == {"Here": True, "Gone": False, "None": True}
+
+
+def test_a_session_from_a_deleted_environment_says_so_with_its_own_code(client):
+    status, err = client.request("/api/sessions", {"environment": "nope"})
+    assert status == 400 and err["code"] == "no_environment"
+
+
+def test_a_damaged_environments_file_is_a_400_with_the_reason_not_a_crash(client):
+    from freehand import environments
+    environments.path().parent.mkdir(parents=True, exist_ok=True)
+    environments.path().write_text("{oops", encoding="utf-8")
+    status, err = client.request("/api/environments")
+    assert status == 400 and "not valid JSON" in err["error"]
+    assert client.request("/api/environments", {"name": "X", "folders": [], "variables_text": ""})[0] == 400
 
 
 def test_session_from_an_environment_with_a_missing_folder_is_a_400(tmp_path, client):

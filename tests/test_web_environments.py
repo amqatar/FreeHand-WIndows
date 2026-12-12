@@ -71,13 +71,36 @@ def test_environment_dialog_refuses_a_bad_variable_line_and_names_it(client, chr
     assert client.request("/api/environments")[1]["environments"] == []
 
 
-def test_choosing_another_project_clears_the_environment(client, chrome_page):
-    _, made = client.request("/api/environments", {"name": "Work", "folders": [str(client.hub.cwd)],
-                                                   "variables_text": "A=1"})
-    chrome_page.navigate(server.address(client.httpd, client.hub))
-    chrome_page.wait_for("Boolean(document.querySelector('.welcome .env'))")
-    chrome_page.eval("document.querySelector('.welcome .env').click()")
-    press(chrome_page, "Work")
-    chrome_page.wait_for("view.environment && view.environment.id === %s" % json.dumps(made["id"]))
-    chrome_page.eval("openFolder(null)")
-    chrome_page.wait_for("view.environment === null")
+def pick_saved(page, client, name, folder, variables="A=1"):
+    _, made = client.request("/api/environments", {"name": name, "folders": [str(folder)],
+                                                   "variables_text": variables})
+    page.navigate(server.address(client.httpd, client.hub))
+    page.wait_for("Boolean(document.querySelector('.welcome .env'))")
+    page.eval("document.querySelector('.welcome .env').click()")
+    press(page, name)
+    return made["id"]
+
+
+def test_a_project_opened_any_other_way_ends_the_environment(client, chrome_page):
+    env_id = pick_saved(chrome_page, client, "Work", client.hub.cwd)
+    chrome_page.wait_for("view.environment && view.environment.id === %s" % json.dumps(env_id))
+    assert chrome_page.eval("activeEnvironment().name") == "Work"
+    # what opening a conversation of another project does: the folder changes, openFolder is not called
+    chrome_page.eval("view.cwd = view.cwd + '-elsewhere'; clearSession(true)")
+    assert chrome_page.eval("activeEnvironment()") is None
+    assert chrome_page.eval("document.querySelector('.welcome .env b').textContent") == "None"
+
+
+def test_an_environment_whose_folder_is_gone_cannot_be_chosen(client, chrome_page):
+    pick_saved(chrome_page, client, "Gone", client.hub.cwd / "gone")
+    chrome_page.wait_for("document.getElementById('notice').textContent.includes('does not exist')")
+    assert chrome_page.eval("view.environment") is None
+
+
+def test_sending_after_the_environment_was_deleted_elsewhere_says_so_and_clears_it(client, chrome_page):
+    env_id = pick_saved(chrome_page, client, "Work", client.hub.cwd)
+    chrome_page.wait_for("view.environment && view.environment.name === 'Work'")
+    client.request("/api/environments/delete", {"id": env_id})
+    message = chrome_page.eval("createSession().then(() => 'started', (e) => e.message)")
+    assert "was deleted" in message
+    assert chrome_page.eval("view.environment") is None

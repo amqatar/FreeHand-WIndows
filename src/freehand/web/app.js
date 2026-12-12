@@ -3321,7 +3321,7 @@ function welcome(still = false) {
     const env = el("button", "chip where env");
     env.type = "button";
     env.title = "Folders and variables saved under a name";
-    const chosen = view.environment ? view.environment.name : "None";
+    const chosen = activeEnvironment()?.name || "None";
     env.append(icon("gear"), el("span", "", "Environment"), el("b", "", chosen), icon("chev"));
     env.addEventListener("click", () => pickEnvironment());
     box.append(env);
@@ -3333,23 +3333,33 @@ function welcome(still = false) {
 // Only the conversation started from one gets its variables; choosing another project clears the choice, because
 // the server starts the conversation in the environment's own folder.
 function setEnvironment(env) {
-  view.environment = env ? { id: env.id, name: env.name } : null;
+  view.environment = env ? { id: env.id, name: env.name, cwd: view.cwd } : null;   // the folder it was chosen for
   document.querySelectorAll(".welcome .env b").forEach((b) => { b.textContent = env ? env.name : "None"; });
 }
 
+// The choice holds only while the page is still on the folder it was made for: a project opened any other way
+// (a conversation of another project, a new one from the menu) ends it, as the server starts the conversation in the
+// environment's own folder.
+function activeEnvironment() {
+  if (view.environment && view.environment.cwd !== view.cwd) view.environment = null;
+  return view.environment;
+}
+
 async function useEnvironment(env) {
-  if (env.folders[0]) {
-    view.keepEnvironment = true;                      // openFolder clears the choice, except for this call
-    try { await openFolder(env.folders[0]); } finally { view.keepEnvironment = false; }
+  if (env.folders[0] && env.folder_exists === false) {
+    notice(`${env.folders[0]} does not exist. Edit the environment to point at a folder that does.`);
+    return;
   }
+  if (env.folders[0]) await openFolder(env.folders[0]);
   setEnvironment(env);
 }
 
 async function pickEnvironment() {
   let saved;
   try { saved = (await api("/api/environments")).environments; } catch (err) { notice(err.message); return; }
-  const current = view.environment && saved.find((e) => e.id === view.environment.id);
-  if (view.environment && !current) setEnvironment(null);
+  const chosen = activeEnvironment();
+  const current = chosen && saved.find((e) => e.id === chosen.id);
+  if (chosen && !current) setEnvironment(null);
   const count = (e) => `${e.variables.length} ${e.variables.length === 1 ? "variable" : "variables"}`;
   const options = [{ value: { none: true }, label: "No environment", current: !current,
                      detail: "The folder shown, and the settings every conversation gets" }];
@@ -3767,7 +3777,8 @@ function watchServer(id, stream) {
 async function createSession() {
   // a worktree of its own, chosen under the message; and the environment chosen on the welcome page
   const extra = { ...(window.freehandNewSession?.() || {}) };
-  if (view.environment) extra.environment = view.environment.id;
+  const environment = activeEnvironment();
+  if (environment) extra.environment = environment.id;
   const made = (id) => {
     dispatchEvent(new CustomEvent("freehand-session-created", { detail: { id, ...extra } }));
     return id;
@@ -3775,6 +3786,10 @@ async function createSession() {
   try {
     return made((await api("/api/sessions", { ...locationBody(), ...extra })).id);
   } catch (err) {
+    if (err.code === "no_environment") {              // deleted in another window since it was chosen
+      setEnvironment(null);
+      throw new Error("That environment was deleted. Choose another, or none, and send again.");
+    }
     if (err.code !== "needs_trust") throw err;
     // the folder on a line of its own, where it can be read, and what trusting it does and does not mean
     const about = el("div");
@@ -6263,7 +6278,6 @@ $("title").addEventListener("click", () => {
 // Before, the message went to the project before, and the page went back to the new one's start, empty.
 let folderLoad = 0;
 const openFolder = guard(async (folder) => {
-  if (!view.keepEnvironment) view.environment = null;     // an environment starts in its own folder
   const load = ++folderLoad;
   clearSession();
   const shown = input.value;

@@ -667,7 +667,11 @@ def parse(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespac
 def use_environment(name: str) -> tuple[Path, dict[str, Any]] | None:
     """The folder and session settings of the saved environment called *name*, or None after saying why not."""
     from freehand import environments, session
-    saved = environments.load()
+    try:
+        saved = environments.load()
+    except environments.EnvironmentError as exc:
+        print(exc, file=sys.stderr)
+        return None
     env = next((e for e in saved if e["name"].lower() == name.lower()), None)
     if env is None:
         names = ", ".join(e["name"] for e in saved) or "none saved; make one in the web interface"
@@ -1367,6 +1371,10 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 2
     if args.command:
+        if getattr(args, "environment", None):
+            print("--env starts a conversation in an environment; it does not apply to `freehand "
+                  f"{args.command}`.", file=sys.stderr)
+            return 2
         return int(args.func(args))
     cwd = Path.cwd()
     overrides = {k: v for k, v in (("model", args.session_model), ("reasoning_effort", args.session_effort),
