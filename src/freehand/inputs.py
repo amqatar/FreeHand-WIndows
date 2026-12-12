@@ -255,8 +255,10 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
     """Run the person's own `!command` in their shell environment. Returns (exit code, output, middle-truncated).
     *started* is given the process, so that it can be stopped (the page's Esc); it runs in a group of its own, so
     stopping it stops what it started too. *output* gets the output as it comes, for the screen to show it live."""
-    proc = subprocess.Popen(["bash", "-lc", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, start_new_session=True)
+    from .runtime import winplat
+    env = {**os.environ, "CHERE_INVOKING": "1", "MSYS2_ARG_CONV_EXCL": "*"} if winplat.IS_WINDOWS else None
+    proc = subprocess.Popen([winplat.find_bash(), "-lc", command], cwd=cwd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, **winplat.group_kwargs())
     if started:
         started(proc)
     chunks = output if output is not None else []
@@ -283,12 +285,13 @@ def shown_so_far(chunks: list[bytes], limit: int = 200_000) -> str:
 
 def stop_shell(proc: Any) -> None:
     import signal
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(2)
-    except (OSError, subprocess.TimeoutExpired):
+    from .runtime import winplat
+    if winplat.IS_WINDOWS:
+        winplat.kill_group(proc)
+    else:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(2)
+        except (OSError, subprocess.TimeoutExpired):
+            winplat.kill_group(proc)
     proc.wait()
