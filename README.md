@@ -54,8 +54,20 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 ## Install
 
 Supported platforms: **macOS and Linux**. The CLI and web interface also run in Linux under WSL2.
-**Native Windows: coming soon.** Desktop builds target macOS (Apple Silicon and Intel) and Linux (x64);
+**Native Windows (preview, from source):** the CLI, the web interface and the desktop window run on Windows 11 with
+Git Bash; the model's commands go through it. There is no installer yet, and the Windows port has been checked on one
+machine only. See [docs/windows.md](docs/windows.md) for how to run it and what is not proven.
+Desktop builds for macOS (Apple Silicon and Intel) and Linux (x64) are on GitHub Releases;
 see [desktop/README.md](desktop/README.md) for build details.
+
+On Windows, from source (needs [Git for Windows](https://git-scm.com/download/win), uv and Node 22.12 or later):
+
+```powershell
+git clone https://github.com/amqatar/FreeHand-WIndows.git; cd FreeHand-WIndows
+uv sync --extra dev
+uv run freehand login anthropic   # or: openai. ChatGPT sign-in is for Plus or Pro
+uv run freehand                   # terminal session; the window: cd desktop; npm install; npm start
+```
 
 On macOS or Linux:
 
