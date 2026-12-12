@@ -256,9 +256,13 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
     *started* is given the process, so that it can be stopped (the page's Esc); it runs in a group of its own, so
     stopping it stops what it started too. *output* gets the output as it comes, for the screen to show it live."""
     from .runtime import winplat
-    env = {**os.environ, "CHERE_INVOKING": "1", "MSYS2_ARG_CONV_EXCL": "*"} if winplat.IS_WINDOWS else None
-    proc = subprocess.Popen([winplat.find_bash(), "-lc", command], cwd=cwd, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, **winplat.group_kwargs())
+    env = winplat.shell_defaults({**os.environ}) if winplat.IS_WINDOWS else None
+    try:
+        bash = winplat.find_bash()
+    except winplat.BashNotFound as e:
+        return 127, str(e)
+    proc = winplat.popen_group([bash, "-lc", command], cwd=cwd, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
     if started:
         started(proc)
     chunks = output if output is not None else []
@@ -273,6 +277,8 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
     except BaseException:                         # Ctrl-C in the terminal: the command goes with it
         stop_shell(proc)
         raise
+    finally:
+        winplat.release(proc)
     return proc.returncode, truncate_middle(b"".join(chunks).decode("utf-8", "replace"), max_chars, None)
 
 

@@ -32,8 +32,12 @@ class WindowsTerminal:
         self.lock = threading.Lock()
         self.output, self.offset = "", 0
         self.started = time.time()
-        env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor", "CHERE_INVOKING": "1"}
-        pty = PtyProcess.spawn([winplat.find_bash(), "--login", "-i"], cwd=str(cwd), env=env, dimensions=(30, 100))
+        env = winplat.shell_defaults({**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"})
+        try:
+            bash = winplat.find_bash()
+        except winplat.BashNotFound as e:
+            raise ValueError(str(e)) from None
+        pty = PtyProcess.spawn([bash, "--login", "-i"], cwd=str(cwd), env=env, dimensions=(30, 100))
         self._pty = pty
         self.process = _Process(pty)
         threading.Thread(target=self._read, daemon=True, name="freehand-terminal").start()

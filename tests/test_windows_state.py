@@ -31,3 +31,29 @@ def test_background_server_starts_serves_and_stops(tmp_path, monkeypatch):
         else:
             import signal
             os.kill(pid, signal.SIGTERM)
+
+
+def test_trash_moves_a_session_without_leaving_a_copy(tmp_path, monkeypatch):
+    from freehand import session
+    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path / "home"))
+    auth._PRIVATE_HOMES.clear()
+    d = tmp_path / "sess"
+    (d / ".state").mkdir(parents=True)
+    (d / "session.json").write_text("{}")
+    target = session.trash(d)
+    assert (target / "session.json").exists()
+    assert not d.exists()
+    assert len(list((tmp_path / "home" / "trash").iterdir())) == 1
+
+
+def test_child_of_a_background_server_gets_no_console_window():
+    import subprocess
+    import sys
+    if os.name != "nt":
+        return
+    code = ("import subprocess,sys;from freehand.runtime import winplat;"
+            "r=subprocess.run([sys.executable,'-c','import ctypes;print(ctypes.windll.kernel32.GetConsoleWindow())'],"
+            "capture_output=True,text=True,**winplat.group_kwargs());print(r.stdout.strip())")
+    from freehand.runtime import winplat
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, **winplat.detach_kwargs())
+    assert out.stdout.strip() == "0", out.stdout + out.stderr

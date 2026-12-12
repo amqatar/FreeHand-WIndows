@@ -109,4 +109,5 @@ class Terminal:
 
 
 if os.name == "nt":                      # Windows: Git Bash in a ConPTY, see terminals_win.py
-    from freehand.terminals_win import WindowsTerminal as Terminal  # noqa: E402,F811
+    from freehand.terminals_win import WindowsTerminal
+    sys.modules[__name__].Terminal = WindowsTerminal

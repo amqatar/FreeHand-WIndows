@@ -139,3 +139,30 @@ def test_flock_module_takes_a_bare_fd(tmp_path):
         fl.flock(fd, fl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+@win
+def test_kill_group_kills_git_bash_background_children():
+    """Git Bash starts children through a process that exits, so a parent-chain kill misses them."""
+    import json
+    marker = 'sleep.exe" 46'
+    p = winplat.popen_group([winplat.find_bash(), "-lc", "sleep 46 & sleep 46"], stdout=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL)
+
+    def live():
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              "Get-CimInstance Win32_Process | Select ProcessId,CommandLine | ConvertTo-Json -Compress"],
+                             capture_output=True, text=True).stdout
+        return [x["ProcessId"] for x in json.loads(out) if x["CommandLine"] and marker in x["CommandLine"]]
+    try:
+        for _ in range(40):
+            if len(live()) >= 2:
+                break
+            time.sleep(0.25)
+        assert len(live()) >= 2          # the test really started the children
+        winplat.kill_group(p)
+        time.sleep(1.5)
+        assert live() == []
+    finally:
+        for pid in live():
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)

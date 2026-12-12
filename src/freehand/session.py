@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
+from freehand.runtime.winplat import IS_WINDOWS
 from freehand.runtime.winplat import flock_module as fcntl
 
 from freehand import modelmetadata
@@ -753,7 +754,9 @@ def trash(d: Path) -> Path:
         except BlockingIOError:
             raise RuntimeError("the model is working in that session in another Freehand; stop it there "
                                "first") from None
-        return _move_to_trash(d)
+        if not IS_WINDOWS:
+            return _move_to_trash(d)
+    return _move_to_trash(d)      # Windows cannot move a folder that holds an open file: the lock goes first
 
 
 def _move_to_trash(d: Path) -> Path:

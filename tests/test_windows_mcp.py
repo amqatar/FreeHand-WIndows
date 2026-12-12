@@ -6,7 +6,8 @@ from freehand import mcp
 
 
 def test_acp_mcp_imports_on_windows():
-    import freehand.acp_mcp  # noqa: F401  (used to fail with: No module named 'fcntl')
+    import importlib
+    importlib.import_module("freehand.acp_mcp")   # used to fail with: No module named 'fcntl'
 
 
 def test_persistent_mcp_falls_back_without_af_unix(monkeypatch):

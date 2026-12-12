@@ -79,3 +79,59 @@ def test_cli_does_not_refuse_windows(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         cli.main(["--no-such-flag"])
     assert "does not run natively" not in capsys.readouterr().err
+
+
+# ---- final review fixes -------------------------------------------------------------------------------------------- #
+win_only = pytest.mark.skipif(not winplat.IS_WINDOWS, reason="Windows only")
+
+
+@win_only
+def test_native_program_gets_converted_drive_path(tmp_path):
+    out = _agent(tmp_path).tool_bash({"command": "cmd //c echo /c/Windows"}, 1)
+    assert "C:/Windows" in out
+
+
+@win_only
+def test_native_program_output_is_utf8(tmp_path):
+    exe = winplat.to_posix(sys.executable)
+    out = _agent(tmp_path).tool_bash({"command": f'"{exe}" -c "print(chr(233))"'}, 1)
+    assert "é" in out
+
+
+def _live(marker: str) -> list[int]:
+    """Pids of processes whose command line contains *marker* (so only this test's own processes are looked at)."""
+    import json
+    import subprocess
+    out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                          "Get-CimInstance Win32_Process | Select ProcessId,CommandLine | ConvertTo-Json -Compress"],
+                         capture_output=True, text=True).stdout
+    return [p["ProcessId"] for p in json.loads(out) if p["CommandLine"] and marker in p["CommandLine"]]
+
+
+@win_only
+def test_timeout_leaves_no_child_process(tmp_path):
+    marker = 'sleep.exe" 47'
+    agent = _agent(tmp_path)
+    try:
+        agent.tool_bash({"command": "sleep 47 & sleep 47", "timeout_s": 2}, 1)
+        time.sleep(1.5)
+        assert _live(marker) == []
+    finally:
+        import subprocess
+        for pid in _live(marker):
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+
+
+def test_run_shell_without_bash_returns_the_clear_message(tmp_path, monkeypatch):
+    from freehand import inputs
+    monkeypatch.setattr(winplat, "find_bash", lambda: (_ for _ in ()).throw(winplat.BashNotFound(winplat.NOT_FOUND_MESSAGE)))
+    code, text = inputs.run_shell("echo hi", tmp_path)
+    assert code != 0 and "Git Bash not found" in text
+
+
+@win_only
+def test_terminal_without_bash_raises_the_clear_message(tmp_path, monkeypatch):
+    from freehand.terminals import Terminal
+    monkeypatch.setattr(winplat, "find_bash", lambda: (_ for _ in ()).throw(winplat.BashNotFound(winplat.NOT_FOUND_MESSAGE)))
+    with pytest.raises(ValueError, match="Git Bash not found"):
+        Terminal(tmp_path, "owner")

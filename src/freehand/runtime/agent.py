@@ -31,7 +31,6 @@ import os
 import random
 import re
 import shutil
-import signal
 import socket
 import ssl
 import subprocess
@@ -1523,15 +1522,13 @@ class Agent:
             shell = _win.find_bash()
         except _win.BashNotFound as e:
             return f"bash: {e}; the command was not run"
-        if _win.IS_WINDOWS:
-            env.setdefault("CHERE_INVOKING", "1")          # Git Bash's login profile would cd to $HOME
-            env.setdefault("MSYS2_ARG_CONV_EXCL", "*")     # do not rewrite arguments that look like paths
+        _win.shell_defaults(env)
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
             argv = [shell, "-lc", cmd]
-            p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, env=env, **_win.group_kwargs())
+            p = _win.popen_group(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, env=env)
             with self._cancel_lock:
                 self._proc = p
                 cancelled = self._cancel.is_set()
@@ -1549,6 +1546,7 @@ class Agent:
                 _win.kill_group(p)
                 rc = p.wait()
             finally:
+                _win.release(p)
                 with self._cancel_lock:
                     self._proc = None
         self._check_cancel()                   # cancel() killed it: the turn ends, the output is not shown to the model

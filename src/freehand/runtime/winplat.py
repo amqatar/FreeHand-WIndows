@@ -70,26 +70,93 @@ def to_native(path: str) -> str:
     return f"{m.group(1).upper()}:\\" + (m.group(2) or "").replace("/", "\\")
 
 
+def shell_defaults(env: dict) -> dict:
+    """Windows-only settings for a bash that runs commands: stay in the working folder (Git Bash's login profile
+    would cd to $HOME) and make native programs write UTF-8 (they use the ANSI code page into a file otherwise)."""
+    if IS_WINDOWS:
+        env.setdefault("CHERE_INVOKING", "1")
+        env.setdefault("PYTHONUTF8", "1")
+    return env
+
+
 def group_kwargs() -> dict:
     """Popen kwargs that give the child its own process group, so the whole tree can be stopped."""
     if IS_WINDOWS:
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
     return {"start_new_session": True}
 
 
 def detach_kwargs() -> dict:
     """Popen kwargs for a background server that outlives the app that started it."""
     if IS_WINDOWS:
-        return {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        # No console at all, rather than DETACHED_PROCESS: a detached parent makes every child open its own window.
+        return {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                 "close_fds": True}
     return {"start_new_session": True}
+
+
+_JOBS: dict = {}          # pid -> job handle (Windows)
+
+
+def adopt(proc: "subprocess.Popen") -> None:
+    """Windows: put a command into a job, so kill_group() can stop everything it started. Git Bash starts children
+    through a process that exits, which leaves them without a parent to follow, so taskkill /T cannot find them.
+    Call right after Popen. No-op elsewhere, and if the job cannot be made kill_group() falls back to taskkill."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return
+        if not k32.AssignProcessToJobObject(job, wintypes.HANDLE(int(proc._handle))):   # type: ignore[attr-defined]
+            k32.CloseHandle(wintypes.HANDLE(job))
+            return
+        _JOBS[proc.pid] = job
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def popen_group(*args, **kwargs) -> "subprocess.Popen":
+    """Popen for a command that may start children: its own group (POSIX session), and on Windows a job it starts
+    inside, assigned before it runs a single instruction so that no child can get out first."""
+    if not IS_WINDOWS:
+        return subprocess.Popen(*args, **group_kwargs(), **kwargs)
+    kwargs["creationflags"] = kwargs.get("creationflags", 0) | group_kwargs()["creationflags"] | 0x00000004  # SUSPENDED
+    proc = subprocess.Popen(*args, **kwargs)
+    adopt(proc)
+    import ctypes
+    from ctypes import wintypes
+    ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(proc._handle)))   # type: ignore[attr-defined]
+    return proc
+
+
+def release(proc: "subprocess.Popen") -> None:
+    """Let go of the job once the command is over. What it left running keeps running, as on POSIX."""
+    job = _JOBS.pop(proc.pid, None)
+    if job:
+        import ctypes
+        from ctypes import wintypes
+        ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(job))
 
 
 def kill_group(proc: "subprocess.Popen", sig: "int | None" = None) -> None:
     """Stop `proc` and everything it started. Quiet if it has already gone."""
     if IS_WINDOWS:
+        job = _JOBS.pop(proc.pid, None)
+        if job:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32")
+            k32.TerminateJobObject(wintypes.HANDLE(job), 1)
+            k32.CloseHandle(wintypes.HANDLE(job))
+            return
         subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False)
+                       stderr=subprocess.DEVNULL, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
         return
     try:
         os.killpg(proc.pid, sig if sig is not None else signal.SIGKILL)
