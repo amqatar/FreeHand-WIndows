@@ -401,6 +401,20 @@ An entry of `mcp_servers` is `{"command": "...", "args": [...], "env": {...}}` f
 or `{"url": "...", "headers": {...}}` for one over HTTP. `${NAME}` in `env` and `headers` values is read from the
 environment at each call.
 
+## Environments
+
+An environment is a saved name with folders and variables, made in the web interface: on the welcome page, choose
+**Environment**, then **New environment…**. Write the folders one per line (the first is where the conversation
+starts) and the variables as `KEY=value`, one per line. A conversation started from the environment begins in its
+first folder and its commands get the variables; no other conversation does. They are added to the session's
+`shell_environment_policy.set` and win over a global `set` of the same name; the rest of that policy is kept.
+
+`freehand --env NAME` does the same for the terminal interface and for `-p`.
+
+Environments are kept in `~/.freehand/environments.json`, readable only by your account and written the way
+`auth.json` is. Values are stored as typed, not encrypted, and are shown as dots until you choose **Show values**.
+Like the rest of Freehand this is no sandbox: a command can print its own variables.
+
 ## There is no project configuration
 
 A repository cannot change Freehand's settings: a file in it could point requests (and your key) at another

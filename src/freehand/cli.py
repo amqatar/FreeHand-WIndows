@@ -629,7 +629,8 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
     return rc
 
 
-VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-base", "--api-key-env"}
+VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-base", "--api-key-env",
+                 "--env"}
 
 
 def first_message(argv: list[str], commands: set[str]) -> tuple[list[str], str | None]:
@@ -661,6 +662,25 @@ def parse(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespac
             args.argv = argv[cut + 1:]
             return args
     return parser.parse_args(argv)
+
+
+def use_environment(name: str) -> tuple[Path, dict[str, Any]] | None:
+    """The folder and session settings of the saved environment called *name*, or None after saying why not."""
+    from freehand import environments, session
+    saved = environments.load()
+    env = next((e for e in saved if e["name"].lower() == name.lower()), None)
+    if env is None:
+        names = ", ".join(e["name"] for e in saved) or "none saved; make one in the web interface"
+        print(f'No environment named "{name}". Saved: {names}.', file=sys.stderr)
+        return None
+    cwd = Path.cwd()
+    if env["folders"]:
+        cwd = Path(env["folders"][0]).expanduser()
+        if not cwd.is_dir():
+            print(f"{cwd} does not exist.", file=sys.stderr)
+            return None
+    policy = session.load_settings().get("shell_environment_policy")
+    return cwd.resolve(), environments.session_overrides(env, policy)
 
 
 def pick_session(cwd: Path, wanted: str | None, latest: bool) -> Path | None:
@@ -1213,6 +1233,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="resume a session by ID (prefix), or pick one from this directory")
     parser.add_argument("--fork", "--fork-session", dest="fork", action="store_true",
                         help="with --resume or -c: go on in a copy of the session, leaving it as it was")
+    parser.add_argument("--env", dest="environment", metavar="NAME",
+                        help="start in a saved environment (made in the web interface): its first folder, and its "
+                             "variables for the commands of this session")
     parser.add_argument("--model", dest="session_model", help="model for this session")
     parser.add_argument("--effort", dest="session_effort", choices=["none", "low", "medium", "high", "xhigh", "max"],
                         help="reasoning effort for this session, among those the model takes (none: thinking off)")
@@ -1349,6 +1372,12 @@ def main(argv: list[str] | None = None) -> int:
     overrides = {k: v for k, v in (("model", args.session_model), ("reasoning_effort", args.session_effort),
                                     ("provider", args.provider), ("api_base", args.api_base),
                                     ("api_key_env", args.api_key_env)) if v}
+    if args.environment:
+        found = use_environment(args.environment)
+        if found is None:
+            return 2
+        cwd, extra = found
+        overrides.update(extra)
     if args.provider == "openai-chat" and not (args.api_base and args.session_model):
         print("--provider openai-chat needs --api-base and --model (for example --api-base https://openrouter.ai/api/v1 "
               "--model <model id> --api-key-env OPENROUTER_API_KEY).", file=sys.stderr)

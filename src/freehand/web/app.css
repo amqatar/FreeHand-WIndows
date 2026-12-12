@@ -1816,6 +1816,6 @@ dialog.settings .connections-panel .connection-model-row .wb-field input { width
   }
 }
 .welcome .where.env { margin-top: 8px; }
-dialog .env-form textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; resize: vertical; }
+dialog .env-form textarea { font: 12.5px ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
 dialog .env-form textarea.masked { -webkit-text-security: disc; }
 dialog .env-error { color: var(--red); font-size: 12.5px; min-height: 1.2em; margin: 6px 0 0; }
